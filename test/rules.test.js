@@ -187,3 +187,50 @@ test('남겨 둔 결과 표시: 잡고 한 번 더 던진 뒤 앞 결과를 쓰�
   assert.equal(evs[0].saved, true);
   assert.match(yutEventText(evs[0], (x) => x), /윷\(남겨 둔 결과\)/);
 });
+
+// 0.6.2: 남은 칸·판 위·소원 대사, 반응·잡담 중에도 바로 던지고 옮기기
+test('남은 칸·판 위·소원 대사 검사(실제 기록 사례)', () => {
+  const st = newYut([{ id: 'me' }, { id: 'mo' }, { id: 'du' }, { id: 'co' }], 4);
+  st.players[0].pos = ['o12', 'o12', 'home', 'home'];
+  st.players[1].pos = ['c', 'home', 'home', 'home'];
+  st.players[2].pos = ['o17', 'o17', 'home', 'home'];
+  st.players[3].pos = ['home', 'home', 'home', 'home'];
+  const sd = yutStanding(st, ['시르', '모카', '두부', '콜백']);
+  const ok = (say, who) => standingFits({ say }, who, sd);
+  assert.equal(ok('ㅎ 저는 두 칸이면 되는데… 기도는 두 분이 나눠서 하세요.', '두부'), false, '실제는 3칸');
+  assert.equal(ok('저는 세 칸이면 돼요', '두부'), true);
+  assert.equal(ok('여기까지 왔으면… 3칸 남았네요.', '두부'), true);
+  assert.equal(ok('판 위에 나 혼자 남았네, 진짜.', '콜백'), false, '판 위에 말이 없음');
+  assert.equal(ok('판 위에 나 혼자 남았네', '모카'), false, '남들도 판 위에 있음');
+  st.players[3].pos[0] = 'o15';
+  const sd2 = yutStanding(st, ['시르', '모카', '두부', '콜백']);
+  assert.equal(standingFits({ say: '이 녀석은 데려가야지, 5칸 남았다' }, '콜백', sd2), true);
+  assert.equal(beatFits({ say: '야!! 기도가 진짜 되잖아?! 이건 통계로 설명이 안 돼' }), false);
+  assert.equal(beatFits({ say: '기도하는 사람한테 잡히고 싶다고 하면 그게 되냐 ㅋㅋ' }), true);
+  assert.equal(beatFits({ say: '와 운 좋다 진짜' }), true);
+});
+test('반응·잡담 장면을 기다리는 동안에도 내가 바로 던지고 옮긴다', async () => {
+  let open; const gate = new Promise((r) => { open = r; });
+  const f = host(() => JSON.stringify({ beats: [{ who: '하윤', say: '아 내 말!' }] }));
+  const quiet = f.api.generate.quiet;
+  f.api.generate.quiet = async (req) => { await gate; return quiet(req); };
+  start(f.api, { delay: 0 });
+  await f.ask('saveSettings', { settings: { talk: 'less', autoRun: 'step' } });
+  const { room } = await f.ask('open', { chatId: 'chat1', game: 'yut', seats: ['tae', 'ha'], pieces: 2 });
+  const key = [...f.files.keys()].find((k) => k.includes(room.id));
+  const saved = f.files.get(key);
+  const st = saved.state;
+  st.turn = st.players.findIndex((p) => p.seat === 'me');
+  st.phase = 'move'; st.results = [{ n: '개', v: 2 }];
+  st.players.find((p) => p.seat !== 'me' && saved.seats.find((x) => x.id === p.seat).name === '하윤').pos[0] = 'o2';
+  const opt = (await f.ask('room', { roomId: room.id })).room.options.find((o) => o.from === 'home');
+  await f.ask('move', { roomId: room.id, optId: opt.id }); // 잡음 → 반응 장면(모델 대기 중) + 한 번 더
+  const late = (p) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('막힘')), 500))]);
+  const chat = f.ask('chat', { roomId: room.id, text: '하윤아 미안' }); // 잡담도 모델 대기
+  const t = await late(f.ask('throw', { roomId: room.id }));
+  assert.ok(t.room.log.at(-1).ev?.type === 'throw', '던짐이 바로 기록됨');
+  open();
+  await chat;
+  const r = await idle(f.ask, room.id);
+  assert.ok(r.log.filter((l) => l.kind === 'say' && l.text === '아 내 말!').length >= 1);
+});

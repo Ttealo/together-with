@@ -202,7 +202,7 @@ export function setup(ctx) {
   const pace = () => PACE[S.st?.settings?.pace] ?? 1;
   const wait = (ms, my) => new Promise((res) => setTimeout(() => res(my === token), ms * pace()));
   const reveal = (id) => { S.shown.add(id); S.fresh = id; };
-  function stopPlay() { token++; playing = false; S.fx = null; S.typing = null; clearInterval(typeT); }
+  function stopPlay() { token++; playing = false; S.curGame = false; S.fx = null; S.typing = null; clearInterval(typeT); }
   async function play() {
     if (playing || !S.queue.length || !S.room) { render(); return; }
     playing = true;
@@ -214,12 +214,13 @@ export function setup(ctx) {
       if (!l) continue;
       if (!(await playOne(l, my))) return;
     }
-    if (my === token) { playing = false; S.fx = null; render(); }
+    if (my === token) { playing = false; S.curGame = false; S.fx = null; render(); }
   }
   async function playOne(l, my) {
     const r = S.room;
     const ev = l.ev || {};
     const mine = r.seats.find((s) => s.id === l.seat)?.me;
+    S.curGame = l.kind === 'game' || l.kind === 'win';
     if (l.kind === 'game' && ev.type === 'throw') {
       if (l.seat && l.seat !== S.turnSeat) {
         S.turnSeat = l.seat;
@@ -268,6 +269,9 @@ export function setup(ctx) {
   const skipAll = () => { stopPlay(); for (const id of [...S.queue, ...(S.taken || [])]) S.shown.add(id); S.queue = []; S.taken = new Set(); render(); };
   const visLog = (r) => r.log.filter((l) => S.shown.has(l.id));
   const revealing = () => S.queue.length > 0 || playing;
+  const isGameLog = (id) => { const l = S.room?.log.find((x) => x.id === id); return !!l && (l.kind === 'game' || l.kind === 'win'); };
+  // 판 사건이 아직 재생 중(대사·잡담만 남았으면 false)
+  const gameAhead = () => (playing && S.curGame) || S.queue.some(isGameLog);
   // 보인 기록까지의 판 상태(마지막으로 보인 snap). 다 보였으면 지금 상태.
   const viewState = (r) => {
     const st = r.state;
@@ -282,7 +286,7 @@ export function setup(ctx) {
   const act = async (type, extra = {}, after) => {
     if (S.busy) return;
     S.busy = true; S.error = ''; render();
-    try { const r = await ask(type, extra, 180000); if (r.room) setRoom(r.room); after?.(r); } catch (e) { S.error = e.message; }
+    try { const r = await ask(type, extra, 180000); if ((type === 'move' || type === 'throw') && revealing() && !gameAhead()) skipAll(); if (r.room) setRoom(r.room); after?.(r); } catch (e) { S.error = e.message; }
     S.busy = false; render();
   };
   const enter = async (id) => { skipAll(); S.shownRoom = ''; S.roomId = id; S.view = 'room'; S.tab = 'talk'; S.pickTo = null; S.trDraft = null; S.room = null; await refreshRoom(); render(); };
@@ -585,7 +589,7 @@ export function setup(ctx) {
       ]));
     }
     if (fx?.kind === 'win') over.push(el('div', { class: 'tw-banner win', text: `🏆 ${seatOf(fx.seat)?.name || ''} 승리!` }));
-    const pick = r.myTurn && r.state?.phase === 'move' && !revealing() && !S.busy ? pickOpts(r) : [];
+    const pick = r.myTurn && r.state?.phase === 'move' && !gameAhead() && !S.busy ? pickOpts(r) : [];
     return el('div', { class: 'tw-boardbox', style: `width:${size}px;height:${size}px` }, [board(r, size, st, pick), ...over]);
   }
   const STEP_TXT = { 빽도: '1칸 뒤로', 도: '1칸', 개: '2칸', 걸: '3칸', 윷: '4칸', 모: '5칸' };
@@ -655,7 +659,8 @@ export function setup(ctx) {
     if (r.status === 'open' && st) {
       const cur = r.seats.find((s) => s.id === st.players[st.turn]?.seat);
       const busyAI = r.running || !!r.thinking;
-      if (revealing()) box.append(el('button', { class: 'tw-btn', text: '⏩ 빨리 보기', onclick: skipAll }));
+      const mineNow = r.myTurn && (st.phase === 'throw' || st.phase === 'move');
+      if (revealing() && (gameAhead() || !mineNow)) box.append(el('button', { class: 'tw-btn', text: '⏩ 빨리 보기', onclick: skipAll }));
       else if (st.phase === 'over') box.append(el('div', { class: 'tw-res', text: '판이 끝났어요 — 「마무리」로 방을 닫으면 기억이 남아요.' }));
       else if (r.myTurn && st.phase === 'throw') box.append(el('button', { class: 'tw-btn pri tw-next', text: S.busy ? '…' : '🎲 윷 던지기', disabled: S.busy, onclick: () => act('throw', { roomId: r.id }) }));
       else if (r.myTurn && st.phase === 'move') {
@@ -663,7 +668,7 @@ export function setup(ctx) {
         const list = pickOpts(r).filter((o) => !S.pickTo || o.to === S.pickTo);
         const rs = pickResults(r);
         box.append(
-          el('div', { class: 'tw-rpick' }, [el('span', { class: 'm', text: rs.length > 1 ? '어느 결과부터 쓸까요?' : '쓸 결과' }), ...rs.map((x) => el('button', { class: `tw-btn ${x === cur ? 'on' : ''}`, text: `${x} · ${STEP_TXT[x] || ''}`, onclick: () => { S.pickR = x; S.pickTo = null; render(); } }))]),
+          el('div', { class: 'tw-rpick' }, [el('span', { class: 'm', text: rs.length > 1 ? '어느 결과부터 쓸까요?' : '쓸 결과' }), ...rs.map((x) => el('button', { class: `tw-btn ${x === cur ? 'on' : ''}`, text: `${x} · ${STEP_TXT[x] || ''}`, disabled: S.busy, onclick: () => { S.pickR = x; S.pickTo = null; render(); } }))]),
           el('div', { class: 'm', style: 'text-align:center', text: `「${cur}」은 정확히 ${STEP_TXT[cur]}. 파란 점선 = 말이 가는 길, 파란 칸을 누르거나 아래에서 어느 말을 옮길지 고르세요.` }),
           el('div', { class: 'tw-opts' }, list.map((o) => el('button', { class: 'tw-btn', text: o.label, disabled: S.busy, onclick: () => { S.pickTo = null; S.pickR = null; act('move', { roomId: r.id, optId: o.id }); } }))));
       } else if (busyAI) box.append(el('div', { class: 'tw-wait' }, [dots(), r.thinking === 'table' ? ' 다들 반응하는 중' : r.thinking ? ` ${r.seats.find((s) => s.id === r.thinking)?.name || ''}이(가) 고민 중` : ` ${cur?.name || ''} 차례`]));
@@ -685,10 +690,16 @@ export function setup(ctx) {
     if (r.status !== 'open') return null;
     return el('div', { class: 'tw-compose' }, [
       el('input', { 'data-k': 'chat', placeholder: '테이블에 한마디 (「다음」이라고 하면 진행)', value: S.draft, oninput: (e) => { S.draft = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) sendChat(r); } }),
-      el('button', { class: 'tw-send', title: '말하기', 'aria-label': '말하기', text: '➤', disabled: S.busy, onclick: () => sendChat(r) }),
+      el('button', { class: 'tw-send', title: '말하기', 'aria-label': '말하기', text: S.talking ? '…' : '➤', disabled: !!S.talking, onclick: () => sendChat(r) }),
     ]);
   }
-  const sendChat = (r) => { const t = S.draft.trim(); if (!t) return; S.draft = ''; S.tab = 'talk'; act('chat', { roomId: r.id, text: t }); };
+  const sendChat = async (r) => {
+    const t = S.draft.trim();
+    if (!t || S.talking) return;
+    S.draft = ''; S.tab = 'talk'; S.talking = true; S.error = ''; render();
+    try { const x = await ask('chat', { roomId: r.id, text: t }, 180000); if (x.room) setRoom(x.room); } catch (e) { S.error = e.message; }
+    S.talking = false; render();
+  };
   // ── 트래커 ──
   function trackerView(r) {
     if (!S.trDraft) S.trDraft = r.trackers.map((t) => ({ ...t }));

@@ -324,7 +324,7 @@ export function yutBoardText(st, names) {
 }
 // 순위: 남은 거리 합(대기 말 21칸, 난 말 0칸) 적은 순
 export function yutStanding(st, names) {
-  return st.players.map((p, i) => ({ name: names[i], seat: p.seat, total: p.pos.reduce((a, x) => a + toGo(x), 0), stack: [...groups(p).values()].some((g) => g.length > 1) })).sort((a, b) => a.total - b.total);
+  return st.players.map((p, i) => ({ name: names[i], seat: p.seat, total: p.pos.reduce((a, x) => a + toGo(x), 0), stack: [...groups(p).values()].some((g) => g.length > 1), left: p.pos.filter((x) => x !== 'done').map(toGo), onBoard: p.pos.filter((x) => x !== 'home' && x !== 'done').length })).sort((a, b) => a.total - b.total);
 }
 const STEP_NAME = { '-1': '빽도', 1: '도', 2: '개', 3: '걸', 4: '윷', 5: '모' };
 const spot = (x) => (x === 'END' ? '나감' : x ? nodeName(x) : '못 감');
@@ -471,9 +471,17 @@ export function beatFits(b, { nums = null, results = null, standing = null, spea
     for (const m of t.matchAll(/(한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*칸/g)) if (!nums.has(KNUM[m[1]])) return false;
   }
   if (results) for (const m of t.matchAll(RES_RE)) if (!results.has(m[2])) return false;
+  if (WISH_RE.test(t)) return false;
   if (standing?.length > 1 && speaker && !standingFits(b, speaker, standing)) return false;
   return true;
 }
+// 바람·기도가 결과를 냈다는 말(결과는 무작위 — 운으로만 받는다)
+const WISH_RE = /기도(?:가|발|빨)?\s*(?:진짜\s*|정말\s*)?(?:되|먹히|먹혔|통하|통했|이뤄)|빈\s*대로\s*(?:나왔|됐|되)|말한\s*대로\s*(?:나왔|됐|되)|소원(?:이|대로)\s*(?:이뤄|이루어|됐|되|나왔)|주문(?:이|대로)?\s*(?:먹혔|먹히|통했|됐)|통계로\s*설명이\s*안|(?:원하는|바라는|말하는)\s*대로\s*(?:딱\s*)?나오/;
+const KN = '(\\d+|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)';
+const DIST_RE = new RegExp(`${KN}\\s*칸(?:이면|만\\s*(?:더\\s*)?가면)\\s*(?:되|돼|나가|나|끝)|${KN}\\s*칸\\s*(?:남았|남은|남아|남음)`, 'g');
+const SELF_RE = /(?:^|[\s,."'“(])(?:저는|저도|전|제|나는|나도|난|내|내가|제가)(?=[\s,.]|$|말)/;
+const YOU_RE = /(?:^|[\s,."'“(])(?:너|니|네|넌|당신)(?=[\s,.]|$|말|는|도)/;
+const BOARD_SELF = /판\s*위에\s*(?:나|저|내\s*말|제\s*말)\s*(?:만\s*)?(혼자|하나)/;
 const LEAD_SELF = /(?:내가|제가|나|저|난|전)\s*(?:지금\s*|이미\s*)?(?:제일|가장|젤)\s*앞|(?:내가|제가|나|저)\s*(?:지금\s*)?(?:1등|일등|선두)/;
 const BEHIND_SELF = /(?:저는|나는|난|전|제가|내가)\s*(?:그냥\s*|지금\s*|아직\s*)*(?:제일\s*)?(?:뒤에서|뒤쪽|뒤처|뒤떨어|꼴찌|꼴등|한참\s*뒤)/;
 const STACK_RE = /업(?:히|혀|힌|힐|힘|었|어서|는다|고\s|기)|포개/;
@@ -495,6 +503,23 @@ export function standingFits(b, speaker, standing) {
   // 자기 말을 업는 몸짓·말: 다른 사람 이름이 없으면 말하는 사람 얘기로 보고, 그 사람에게 업힌 말이 있어야 한다
   const about = standing.some((o) => o.name !== speaker && (say.includes(o.name) || act.includes(o.name)));
   if (!about && STACK_RE.test(`${act} ${say}`) && !me.stack) return false;
+  // 남은 칸 단정: 「저는 두 칸이면 돼요」는 말하는 사람 말 중 하나여야, 주어가 없으면 누구 말이든 하나와 맞아야
+  if (!YOU_RE.test(say) && me.left) {
+    const self = !about && SELF_RE.test(say);
+    for (const m of say.matchAll(DIST_RE)) {
+      const w = m[1] || m[2];
+      const n = KNUM[w] ?? Number(w);
+      if (!Number.isFinite(n)) continue;
+      if (self ? !me.left.includes(n) : !about && !standing.some((o) => o.left?.includes(n))) return false;
+    }
+  }
+  // 「판 위에 나 혼자/내 말 하나」: 판 위에 자기 말이 있어야(하나면 정확히 하나)
+  const bs = BOARD_SELF.exec(say);
+  if (bs && me.onBoard != null) {
+    if (!me.onBoard) return false;
+    if (bs[1] === '하나' && me.onBoard !== 1) return false;
+    if (bs[1] === '혼자' && standing.some((o) => o.name !== speaker && o.onBoard)) return false;
+  }
   return true;
 }
 // 진행 요구로 읽을 말(「다음」 「던져」 「○○ 차례인데?」 …)
