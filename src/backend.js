@@ -1,6 +1,6 @@
 import {
   clampInt, str, rid, cut, SEAT_COLORS, GAMES, MEMORY_MODES, storyNow, relOf, storyCastOf, fmtLabel, fmtHM, fmtSpan,
-  newYut, yutOptions, optionLabel, applyThrow, applyMove, yutAuto, yutObvious, yutBoardText, yutEventText, throwSticks, nodeName,
+  newYut, yutOptions, optionLabel, applyThrow, applyMove, yutAuto, yutObvious, yutBoardText, yutEventText, throwSticks, nodeName, actRepeats, nickOf,
   cleanTracker, trackersFromText, trackersToText, visibleTrackers, cleanSeat, cleanMemory, logPush, seatName, logLine,
   buildInjection, buildTableMessages, parseBeats, buildFlowMessages, buildCloseMessages, parseLoose,
   YUT_RULES, rulesBlock, rulesFromText, rulesToText, cleanRule, beatFits, numsIn, PROCEED_RE, PURE_PROCEED_RE,
@@ -78,6 +78,7 @@ export function start(api, opts = {}) {
   };
   const running = new Set(); // `${user}:${roomId}` AI 차례 진행 중
   const thinking = new Map(); // `${user}:${roomId}` → seatId | 'table'
+  const nickSynced = new Set(); // 내 자리 이름을 닉네임에 맞춘 방
 
   // ── 저장 ──
   const readJson = async (path, user, fallback) => {
@@ -172,8 +173,10 @@ export function start(api, opts = {}) {
       if (!room.originChatId) return '';
       const chat = await api.chats.get(room.originChatId, user);
       const p = await personaFor(chat, user);
-      const t = str(p?.description, 4000).replace(/<!--[\s\S]*?-->/g, '').trim();
-      return t.length > 700 ? `${t.slice(0, 700)}…` : t;
+      let t = str(p?.description, 4000).replace(/<!--[\s\S]*?-->/g, '').trim();
+      if (t.length > 700) t = `${t.slice(0, 700)}…`;
+      const nick = nickOf(p);
+      return nick && p?.name ? `본명 ${p.name}. 테이블의 사람들은 「${nick}」(이)라고 부른다.\n${t}` : t;
     } catch { return ''; }
   };
   // 말 양: 끔 = 모델 안 부름(고르기는 엔진) / 적게 / 보통 / 많이
@@ -211,7 +214,14 @@ export function start(api, opts = {}) {
       const out = parseLoose(await callLLM(user, msgs, settings));
       const nums = new Set([1, 2, 3, 4, 5, ...numsIn(board), ...numsIn(task)]);
       const all = parseBeats(out, room);
-      const beats = all.filter((b) => beatFits(b, { nums, results })).slice(0, maxBeats);
+      const recentActs = (seat) => room.log.slice(-30).filter((l) => l.kind === 'say' && l.seat === seat && l.act).map((l) => l.act);
+      const used = new Map();
+      const beats = all.filter((b) => beatFits(b, { nums, results })).map((b) => {
+        const mine = [...recentActs(b.seat), ...(used.get(b.seat) || [])];
+        if (b.act && actRepeats(b.act, mine)) b = { ...b, act: '' };
+        if (b.act) used.set(b.seat, [...(used.get(b.seat) || []), b.act]);
+        return b;
+      }).filter((b) => b.act || b.say).slice(0, maxBeats);
       if (all.length !== beats.length) log('info', `판과 어긋난 토막 ${all.length - beats.length}개 버림`);
       if (!defer) logBeats(room, beats);
       return { choice: str(out?.choice, 40).trim(), beats, proceed: out?.proceed === true };
@@ -226,7 +236,7 @@ export function start(api, opts = {}) {
     for (const ev of evs || []) {
       const t = yutEventText(ev, (s) => seatName(room, s));
       if (!t) continue;
-      const e = { type: ev.type, r: ev.r || '', from: ev.from || '', to: ev.to || ev.at || '', count: ev.count || 0, victim: ev.victim || '', again: !!ev.again };
+      const e = { type: ev.type, r: ev.r || '', from: ev.from || '', to: ev.to || ev.at || '', count: ev.count || 0, victim: ev.victim || '', again: !!ev.again, ...(ev.sticks ? { sticks: ev.sticks } : {}) };
       logPush(room, { kind: ev.type === 'win' ? 'win' : 'game', seat: ev.seat, text: t, ev: e, ...(snap ? { snap } : {}) });
     }
   };
@@ -370,11 +380,22 @@ ${opts.map((o) => `${o.id} = ${optionLabel(o, names)}`).join('\n')}`,
         try { chat = await api.chats.get(chatId, user); } catch {}
         if (chat) { candidates = await candidatesOf(chat, user); persona = await personaFor(chat, user); }
       }
-      return { settings, rooms: idx, chatId: chat ? chatId : '', chatName: chat?.name || '', candidates, personaName: persona?.name || '나', personaId: persona?.id || '', games: GAMES };
+      return { settings, rooms: idx, chatId: chat ? chatId : '', chatName: chat?.name || '', candidates, personaName: nickOf(persona) || persona?.name || '나', personaId: persona?.id || '', games: GAMES };
     },
     async room({ roomId }, user) {
-      const room = await loadRoom(roomId, user);
+      let room = await loadRoom(roomId, user);
       if (!room) throw new Error('방을 찾지 못했어요.');
+      // 열린 방의 내 자리 이름을 페르소나 닉네임(「닉네임: ○○」)에 맞춘다 — 방마다 한 번
+      const k = `${user}:${room.id}`;
+      if (room.status === 'open' && room.originChatId && !nickSynced.has(k)) {
+        nickSynced.add(k);
+        try {
+          const p = await personaFor(await api.chats.get(room.originChatId, user), user);
+          const want = nickOf(p) || p?.name;
+          const me = room.seats.find((s) => s.me);
+          if (want && me && me.name !== want) room = await withRoom(roomId, user, async (r) => { const m = r.seats.find((s) => s.me); m.name = want; if (!m.personaId && p?.id) m.personaId = p.id; await saveRoom(r, user); return r; });
+        } catch {}
+      }
       return { room: publicRoom(room, user) };
     },
     async open({ chatId, game = 'yut', seats = [], pieces = 4, title = '' }, user) {
@@ -388,7 +409,7 @@ ${opts.map((o) => `${o.id} = ${optionLabel(o, names)}`).join('\n')}`,
       const g = GAMES[game];
       if (picked.length + 1 < g.min) throw new Error(`${g.name}은(는) 최소 ${g.min}명이에요. 같이 할 사람을 골라 주세요.`);
       if (picked.length + 1 > g.max) throw new Error(`${g.name}은(는) 최대 ${g.max}명이에요.`);
-      const seatList = [cleanSeat({ id: 'me', name: persona?.name || '나', personaId: persona?.id || '', me: true, color: SEAT_COLORS[0] }, 0), ...picked.map((c, i) => cleanSeat({ id: `s${i + 1}`, name: c.name, characterId: c.characterId, color: SEAT_COLORS[(i + 1) % SEAT_COLORS.length] }, i + 1))];
+      const seatList = [cleanSeat({ id: 'me', name: nickOf(persona) || persona?.name || '나', personaId: persona?.id || '', me: true, color: SEAT_COLORS[0] }, 0), ...picked.map((c, i) => cleanSeat({ id: `s${i + 1}`, name: c.name, characterId: c.characterId, color: SEAT_COLORS[(i + 1) % SEAT_COLORS.length] }, i + 1))];
       // 앉는 순서: 무작위(누가 먼저 던질지)
       const order = seatList.slice().sort(() => secureRand() - 0.5);
       const now = storyNow(await chatMessages(chatId));

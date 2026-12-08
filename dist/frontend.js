@@ -180,15 +180,29 @@ export const YUT_RULES = [
   '내 말이 있는 칸에 멈추면 업혀서 다음부터 같이 움직인다.',
   '모(오른쪽 위)·뒷모(왼쪽 위)·방(가운데)에 멈춘 말은 다음 이동 때 지름길로 간다. 지름길은 참먹이로 가는 빠른 앞길이다(뒤로 가는 길이 아니다).',
   '참먹이(출발점, 오른쪽 아래)에 닿거나 지나가면 그 말은 난다. 내 말을 모두 먼저 내보내면 이긴다.',
-  '말이 어디로 가는지, 누가 잡혔는지, 누가 이겼는지는 엔진 기록과 [판]이 전부다. 아무도 말로 바꿀 수 없다.',
+  '윷·모를 던지면 결과를 모아 두고 한 번 더 던진 뒤, 모은 결과를 원하는 순서·원하는 말에 나눠 쓴다.',
+  '빽도는 판 위 말 하나를 한 칸 뒤로 보낸다. 판 위에 말이 없으면 그 빽도는 버려진다.',
+  '업힌 말은 같이 움직이고, 잡힐 때도 같이 잡힌다.',
+  '팀 없이 각자 한다(각자전). 던지는 순서는 방을 열 때 엔진이 정했다.',
+  '다음 던짐 결과는 아무도 모른다. 누가 「모 나와라」「개다」라고 말해도 결과와 상관없다(엔진이 무작위로 정함).',
+  '말이 어디로 가는지, 누가 잡혔는지, 누가 이겼는지, 몇 칸 남았는지는 엔진 기록과 [판]이 전부다. 아무도 말로 바꿀 수 없다.',
+];
+// 사람이 읽는 규칙 안내(방의 「규칙」 탭)
+export const YUT_GUIDE = [
+  { t: '던지기', lines: ['윷가락 네 개를 던져 평평한 면(배)이 몇 개 나왔는지로 정해요.', '도 1칸 · 개 2칸 · 걸 3칸 · 윷 4칸 · 모 5칸', '빽도: 표시된 가락 하나만 배가 나오면 1칸 뒤로.', '윷·모가 나오면 한 번 더 던져요. 모은 결과는 원하는 순서로 나눠 써요.', '결과는 프로그램이 무작위로 정해요(배가 나올 확률 60%). 누가 무슨 말을 해도 바뀌지 않아요.'] },
+  { t: '판과 지름길', lines: ['출발·도착은 오른쪽 아래 「참먹이」. 시계 반대 방향으로 돌아요.', '모서리 「모」(오른쪽 위)·「뒷모」(왼쪽 위), 가운데 「방」에 딱 멈추면 다음엔 대각선 지름길로 가요.', '지름길은 참먹이로 가는 빠른 길이에요(뒤로 가는 길이 아니에요).'] },
+  { t: '잡기와 업기', lines: ['상대 말이 있는 칸에 멈추면 잡아요 → 그 말은 대기로, 잡은 사람은 한 번 더.', '내 말이 있는 칸에 멈추면 업어요 → 같이 움직이고, 잡힐 때도 같이 잡혀요.'] },
+  { t: '이기기', lines: ['말이 참먹이에 닿거나 지나가면 나요.', '내 말을 모두 먼저 내보낸 사람이 이겨요.'] },
+  { t: '이 게임에서 누가 무엇을 정하나', lines: ['던지기·이동·잡기·승리·남은 칸 수 = 프로그램(엔진). 판에 보이는 그대로예요.', '캐릭터(AI) = 여러 수 중 어느 말을 옮길지 고르기, 그리고 말·반응.', '캐릭터가 판과 다른 말(없는 결과, 틀린 칸 수)을 하면 그 대사는 버려요.'] },
 ];
 
 // 윷가락 네 개: 배(평평한 면)가 나올 확률 0.6, 한 가락에 빽도 표시
 export function throwSticks(rand = Math.random) {
   const flats = [0, 1, 2, 3].map(() => rand() < 0.6);
   const k = flats.filter(Boolean).length;
-  if (k === 1 && flats[0]) return YUT[0];
-  return k === 0 ? YUT[5] : YUT[k];
+  const sticks = flats.map((f) => (f ? '1' : '0')).join('');
+  if (k === 1 && flats[0]) return { ...YUT[0], sticks };
+  return { ...(k === 0 ? YUT[5] : YUT[k]), sticks };
 }
 
 export function newYut(seats, pieces = 4) {
@@ -230,8 +244,8 @@ export function optionLabel(o, names = []) {
   return `[${o.r}] ${who} ${where}${extra ? ` (${extra})` : ''}`;
 }
 export function applyThrow(st, r) {
-  const ev = { type: 'throw', seat: st.players[st.turn].seat, r: r.n };
-  st.results.push(r);
+  const ev = { type: 'throw', seat: st.players[st.turn].seat, r: r.n, ...(r.sticks ? { sticks: r.sticks } : {}) };
+  st.results.push({ n: r.n, v: r.v });
   st.last = ev;
   if (r.v >= 4) { st.phase = 'throw'; ev.again = true; return [ev]; }
   st.phase = 'move';
@@ -299,20 +313,66 @@ export function yutBoardText(st, names) {
     const on = [...groups(p).entries()].map(([n, ix]) => `${nodeName(n)}${ix.length > 1 ? `×${ix.length}` : ''}(남은 ${toGo(n)}칸)`);
     return `- ${names[i]}${i === st.turn ? ' ← 지금 차례' : ''}: 대기 ${home} · 남 ${done}${on.length ? ` · 판 위 ${on.join(', ')}` : ''}`;
   });
-  return [`윷놀이 ${st.round}바퀴째, 말 ${st.pieces}개씩. 남은 던짐 결과: ${st.results.map((r) => r.n).join(', ') || '없음'}`, ...lines].join('\n');
+  return [`윷놀이 ${st.round}바퀴째, 말 ${st.pieces}개씩, 각자전. 남은 던짐 결과: ${st.results.map((r) => r.n).join(', ') || '없음'}`, ...lines, ...yutFacts(st, names)].join('\n');
+}
+const STEP_NAME = { '-1': '빽도', 1: '도', 2: '개', 3: '걸', 4: '윷', 5: '모' };
+// 엔진이 계산한 관계 사실: 남은 거리 합·앞선 순서, 다음 던짐에 누가 누구를 잡을 수 있는지(모델이 셈하지 않게)
+export function yutFacts(st, names) {
+  const out = [];
+  const total = st.players.map((p) => p.pos.reduce((a, x) => a + toGo(x), 0));
+  const order = total.map((t, i) => [t, i]).sort((a, b) => a[0] - b[0]);
+  out.push(`앞선 순서(남은 거리 합, 적을수록 앞섬): ${order.map(([t, i]) => `${names[i]} ${t}칸`).join(' > ')}`);
+  const threats = [];
+  st.players.forEach((p, i) => {
+    const froms = [...groups(p).keys()];
+    if (p.pos.includes('home')) froms.push('home');
+    for (const from of froms) {
+      for (const v of [-1, 1, 2, 3, 4, 5]) {
+        if (from === 'home' && v < 0) continue;
+        const to = moveTo(from, v);
+        if (!to || to === 'END') continue;
+        st.players.forEach((o, j) => {
+          if (j === i || !o.pos.includes(to)) return;
+          threats.push(`- ${names[i]}: ${from === 'home' ? '대기에서 새 말' : `${nodeName(from)} 말`}이 ${STEP_NAME[v]}(${v < 0 ? '1칸 뒤' : `${v}칸`})면 ${names[j]}의 ${nodeName(to)} 말을 잡음`);
+        });
+      }
+    }
+  });
+  out.push(threats.length ? `다음 던짐에 잡을 수 있는 경우(그 결과가 나와야만):\n${threats.slice(0, 12).join('\n')}` : '다음 던짐에 서로 잡을 수 있는 말 없음.');
+  return out;
+}
+// 받침에 맞는 조사: josa('모카','이','가') → '모카가'
+export function josa(w, a, b) {
+  const t = String(w || '');
+  const c = t.charCodeAt(t.length - 1);
+  if (c >= 0xac00 && c <= 0xd7a3) return t + ((c - 0xac00) % 28 ? a : b);
+  return `${t}${a}(${b})`;
 }
 export function yutEventText(ev, nameOf) {
   const n = (s) => nameOf(s);
   switch (ev.type) {
     case 'throw': return `${n(ev.seat)} 던짐 → ${ev.r}${ev.again ? ' (한 번 더)' : ''}`;
     case 'move': return `${n(ev.seat)} ${ev.r}: ${ev.from === 'home' ? '새 말' : nodeName(ev.from)}${ev.count > 1 ? ` ${ev.count}개` : ''} → ${ev.to === 'END' ? '남!' : nodeName(ev.to)}${ev.stack ? ' (업음)' : ''}`;
-    case 'capture': return `${n(ev.seat)}이(가) ${n(ev.victim)}의 말 ${ev.count}개를 잡음! (한 번 더)`;
-    case 'wasted': return `${n(ev.seat)} — ${ev.r}은(는) 쓸 곳이 없어 넘어감`;
+    case 'capture': return `${josa(n(ev.seat), '이', '가')} ${n(ev.victim)}의 말 ${ev.count}개를 잡음! (한 번 더)`;
+    case 'wasted': return `${n(ev.seat)} — ${josa(ev.r, '은', '는')} 쓸 곳이 없어 넘어감`;
     case 'turn': return '';
     case 'bonus': return '';
     case 'win': return `🏆 ${n(ev.seat)} 승리!`;
     default: return '';
   }
+}
+
+// 같은 사람이 최근에 쓴 몸짓과 비슷하면 버린다(글자 두 개씩 묶음 겹침 50% 이상)
+const bigrams = (t) => { const x = String(t || '').replace(/[\s.,!?~…'"()·\-]/g, ''); const b = new Set(); for (let i = 0; i < x.length - 1; i++) b.add(x.slice(i, i + 2)); return b; };
+export function actRepeats(act, recent = []) {
+  const a = bigrams(act);
+  if (a.size < 2) return false;
+  return recent.some((r) => { const b = bigrams(r); if (b.size < 2) return false; let k = 0; for (const x of a) if (b.has(x)) k++; return k / Math.min(a.size, b.size) >= 0.5; });
+}
+// 페르소나 설명의 「닉네임: 시르」 → 테이블에서 부르는 이름
+export function nickOf(p) {
+  const m = /(?:닉네임|별명|닉)\s*[:：=]\s*['"「『]?([^\s'"」』,·()\n]{1,20})/.exec(String(p?.description || ''));
+  return m ? m[1] : '';
 }
 
 // ══════════ 트래커 (모든 게임 공통) ══════════
@@ -459,7 +519,7 @@ Write the next short moment at the table as a sequence of beats, like a slow sce
 Reply with ONLY one JSON object:
 {"choice": "<option id if a choice is asked, else empty>", "proceed": <true only if {{me}} is asking to go on with the game, else false>, "beats": [{"who": "<exact name>", "act": "<visible action or expression, Korean, short, optional>", "say": "<what they say out loud, Korean natural speech, 0-2 short sentences, optional>"}]}
 Rules: 1-{{max}} beats, in the order they happen. Only these people may appear in beats: {{names}}. Never write {{me}}'s words, actions or thoughts. Never narrate dice or invent game events; the engine decides those and they are already in the log.
-Game facts are fixed by the engine: follow [고정 규칙] and [판] exactly. When someone mentions a result, a position or a number of steps, it must match [판] and the log; never contradict them, never invent or bend a fixed rule. Tricks and bargaining are allowed only where a rule is marked 자유. Keep each line short; banter, not lectures.`,
+Game facts are fixed by the engine: follow [고정 규칙] and [판] exactly. When someone mentions a result, a position or a number of steps, it must match [판] and the log; never contradict them, never invent or bend a fixed rule. Tricks and bargaining are allowed only where a rule is marked 자유. Nobody knows the next throw: a prediction or wish by anyone (including {{me}}) is just talk, never treat it as what will happen. For who is ahead, distances and who can capture whom, use only the lines in [판] (the engine computed them); do not count squares yourself. Vary gestures: never repeat an action someone already did in [최근 기록]; most beats need no action at all. Keep each line short; banter, not lectures.`,
   flow: `Summarize the older part of a game table log into 3-6 short Korean lines: how the game went, who led, notable moments, the mood and jokes between people. Keep names. Output only the lines, each starting with "- ".`,
   close: `A game session at a table has ended. From the table summary and log, write the memory that the people at the table will keep. Output ONLY JSON:
 {"line": "<one Korean line: when-ish, who, game, result, one memorable detail>", "result": "<Korean, who won / how it ended>", "scenes": ["<1-3 memorable moments, Korean, one sentence each>"], "feelings": [{"name": "<person>", "text": "<how they feel after the game, toward whom, Korean, one sentence>"}], "hooks": ["<0-2 things that may come up later: rematch promise, a bet, a teasing point>"]}
@@ -636,7 +696,7 @@ width:100%;height:100%;display:flex;flex-direction:column;background:var(--tw-bg
 .tw-sticks .row{display:flex;gap:9px;justify-content:center}
 .tw-sticks .st{width:14px;height:70px;border-radius:7px;background:#d9b77c;border:2px solid #8a6a3a;display:inline-block}
 .tw-sticks.roll .st{animation:twroll .32s linear infinite}
-.tw-sticks .st.flat{background:#f6ead0}.tw-sticks .st.round{background:#9b6b32}.tw-sticks .st.back{background:#f6ead0;box-shadow:inset 0 0 0 3px #e8554e}
+.tw-sticks .st.mark{background-image:radial-gradient(circle at 50% 22%,#e8554e 0 3px,transparent 3.5px)}.tw-sticks .st.flat{background-color:#f6ead0}.tw-sticks .st.round{background-color:#9b6b32}.tw-sticks .st.back{background-color:#f6ead0;box-shadow:inset 0 0 0 3px #e8554e}
 .tw-sticks .res{margin-top:8px;color:#fff}.tw-sticks .res b{font-size:30px;display:block}.tw-sticks .res small{color:#f2b233;font-size:13px}
 @keyframes twroll{0%{transform:rotateX(0) translateY(0)}50%{transform:rotateX(180deg) translateY(-10px)}100%{transform:rotateX(360deg) translateY(0)}}
 .tw-big{font-size:30px;font-weight:800;fill:#7a2e14}
@@ -650,6 +710,8 @@ width:100%;height:100%;display:flex;flex-direction:column;background:var(--tw-bg
 .tw-tabs button:hover{color:var(--tw-tx)}.tw-tabs button.on{background:var(--tw-sub);color:var(--tw-tx)}
 .tw-log{flex:1;min-height:0;overflow:auto;padding:12px 14px;font-size:13px}
 .tw-rec>div{padding:3px 0}.tw-rec .say b{color:var(--tw-gold)}.tw-rec .say i{color:var(--tw-mu)}.tw-rec .game{color:var(--tw-mu)}.tw-rec .sys{color:var(--tw-mu);font-style:italic;opacity:.8}.tw-rec .win{color:var(--tw-gold);font-weight:700}.tw-rec .chat b{color:var(--tw-pri)}
+.tw-rec .eng{font-size:10px;font-weight:700;color:var(--tw-mu);border:1px solid var(--tw-bd);border-radius:5px;padding:0 4px;margin-right:6px;vertical-align:1px}.tw-rec .stk{margin-left:6px;letter-spacing:1px;color:var(--tw-mu);font-size:11px}
+.tw-guide .tw-card ul{margin:6px 0 0;padding-left:18px}.tw-guide .tw-card li{margin:2px 0;font-size:13px}
 .tw-talk{display:flex;flex-direction:column}
 .tw-empty{margin:auto;text-align:center;color:var(--tw-mu);font-size:13px;padding:30px 10px}
 .tw-m{display:flex;gap:9px;align-items:flex-start;margin-top:12px}
@@ -756,9 +818,9 @@ export function setup(ctx) {
         S.fx = { kind: 'banner', seat: l.seat }; render();
         if (!(await wait(mine ? 450 : 900, my))) return false;
       }
-      S.fx = { kind: 'sticks', phase: 'roll', r: ev.r, seat: l.seat }; render();
+      S.fx = { kind: 'sticks', phase: 'roll', r: ev.r, seat: l.seat, sticks: ev.sticks }; render();
       if (!(await wait(mine ? 650 : 950, my))) return false;
-      reveal(l.id); S.fx = { kind: 'sticks', phase: 'show', r: ev.r, seat: l.seat, again: ev.again }; render();
+      reveal(l.id); S.fx = { kind: 'sticks', phase: 'show', r: ev.r, seat: l.seat, again: ev.again, sticks: ev.sticks }; render();
       return wait(ev.again ? 1100 : 800, my);
     }
     if (l.kind === 'game' && ev.type === 'move') {
@@ -882,6 +944,7 @@ export function setup(ctx) {
         : el('span', { class: 'tw-logo', html: ICON }),
       el('div', { class: 'ttl' }, [el('b', { text: room ? room.title : '투게더' }), sub ? el('small', { text: sub }) : null]),
       el('span', { class: 'sp' }),
+      room ? el('button', { class: `tw-btn ${S.tab === 'rules' ? 'on' : ''}`, text: '📖 규칙', title: '이 게임의 규칙 안내', onclick: () => { S.tab = 'rules'; render(); } }) : null,
       room && room.status === 'open' ? el('button', { class: 'tw-btn', text: '마무리', title: '방을 닫고 기억을 남겨요', onclick: () => { S.closing = String(Math.max(10, (room.state?.turns || 0) * (S.st?.settings?.minutesPerTurn ?? 1))); render(); } }) : null,
       el('button', { class: 'tw-x', text: '✕', title: '닫기 (Esc) — 방은 그대로', 'aria-label': '닫기', onclick: () => toggle(false) }),
     ]);
@@ -989,8 +1052,8 @@ export function setup(ctx) {
         actions(r),
       ]),
       el('div', { class: 'tw-side' }, [
-        el('div', { class: 'tw-tabs' }, [['talk', '대화'], ['log', '기록'], ['tracker', `규칙·트래커${r.trackers.length + (r.rules?.length || 0) ? ` ${r.trackers.length + (r.rules?.length || 0)}` : ''}`], ...(r.status === 'closed' ? [['memory', '기억']] : [])].map(([k, t]) => el('button', { class: S.tab === k ? 'on' : '', text: t, onclick: () => { S.tab = k; render(); } }))),
-        S.tab === 'tracker' ? trackerView(r) : S.tab === 'memory' ? el('div', { class: 'tw-log' }, [memoryCard(S.st?.rooms.find((x) => x.id === r.id) || r)]) : S.tab === 'log' ? logView(r) : talkView(r),
+        el('div', { class: 'tw-tabs' }, [['talk', '대화'], ['log', '기록'], ['rules', `규칙${r.rules?.length ? ` +${r.rules.length}` : ''}`], ['tracker', `트래커${r.trackers.length ? ` ${r.trackers.length}` : ''}`], ...(r.status === 'closed' ? [['memory', '기억']] : [])].map(([k, t]) => el('button', { class: S.tab === k ? 'on' : '', text: t, onclick: () => { S.tab = k; render(); } }))),
+        S.tab === 'rules' ? rulesView(r) : S.tab === 'tracker' ? trackerView(r) : S.tab === 'memory' ? el('div', { class: 'tw-log' }, [memoryCard(S.st?.rooms.find((x) => x.id === r.id) || r)]) : S.tab === 'log' ? logView(r) : talkView(r),
         talkInput(r),
       ]),
     ]);
@@ -1061,11 +1124,32 @@ export function setup(ctx) {
       ...visLog(r).map((l) => {
         const who = r.seats.find((s) => s.id === l.seat);
         if (l.kind === 'say' || l.kind === 'chat') return el('div', { class: l.kind }, [el('b', { text: `${who?.name || ''} ` }), l.act ? el('i', { text: `${l.act} ` }) : null, l.text ? `“${l.text}”` : null]);
+        if (l.kind === 'game' || l.kind === 'win') return el('div', { class: l.kind }, [el('span', { class: 'eng', text: '엔진' }), l.text, l.ev?.sticks ? el('span', { class: 'stk', title: '실제 나온 윷가락 면(■ 배 / □ 등, 첫 가락이 빽도 표시)', text: [...l.ev.sticks].map((x) => (x === '1' ? '■' : '□')).join('') }) : null]);
         return el('div', { class: l.kind, text: l.text });
       }),
     ]);
     setTimeout(() => { box.scrollTop = box.scrollHeight; }, 0);
     return box;
+  }
+  // 규칙 안내(사람이 읽는 것) + 이 방 설정 + 로어북에서 가져온 규칙(등급)
+  function rulesView(r) {
+    const st = r.state;
+    const order = st ? st.players.map((p) => r.seats.find((x) => x.id === p.seat)?.name || '').join(' → ') : '';
+    return el('div', { class: 'tw-log tw-guide' }, [
+      el('div', { class: 'tw-card' }, [
+        el('div', { class: 't', text: `${GAMES[r.game]?.name || r.game} — 이 방` }),
+        el('div', { class: 'm', text: [st ? `말 ${st.pieces}개씩` : '', '각자전(팀 없음)', order ? `순서 ${order}` : ''].filter(Boolean).join(' · ') }),
+      ]),
+      ...(r.game === 'yut' ? YUT_GUIDE : []).map((g) => el('div', { class: 'tw-card' }, [el('div', { class: 't', text: g.t }), el('ul', {}, g.lines.map((x) => el('li', { text: x })))])),
+      el('div', { class: 'tw-h', text: '이 방에 더한 규칙 — 고정(절대 안 바뀜) / 판정(엔진 결과 안에서 해석) / 자유(말로 흥정 가능)' }),
+      (r.rules || []).length ? null : el('div', { class: 'm', text: '없음. 로어북 항목 「## 이름 [고정|판정|자유]」을 아래에서 「규칙으로」 불러오면 캐릭터들도 그 규칙을 따라요.' }),
+      ...(r.rules || []).map((u) => el('div', { class: 'tw-tr' }, [
+        el('div', { class: 'tw-row' }, [el('span', { class: 'tw-chip', text: GRADE_LABEL[u.grade] }), el('b', { style: 'flex:1', text: u.name }), el('button', { class: 'tw-btn', text: '빼기', onclick: () => act('saveRules', { roomId: r.id, rules: r.rules.filter((x) => x.id !== u.id) }) })]),
+        el('div', { class: 'm', style: 'white-space:pre-wrap', text: u.text.length > 240 ? `${u.text.slice(0, 240)}…` : u.text }),
+      ])),
+      el('div', { class: 'tw-h', text: '로어북에서 가져오기' }),
+      lorebookLink(r),
+    ]);
   }
   // 판 아래 사건 한 줄 + 남은 결과
   function eventLine(r, st) {
@@ -1088,7 +1172,7 @@ export function setup(ctx) {
     if (fx?.kind === 'sticks') {
       const flats = STICK_FLATS[fx.r] ?? 0;
       over.push(el('div', { class: `tw-sticks ${fx.phase}` }, [
-        el('div', { class: 'row' }, [0, 1, 2, 3].map((i) => el('span', { class: `st ${fx.phase === 'show' ? (i < flats ? 'flat' : 'round') : ''} ${fx.phase === 'show' && fx.r === '빽도' && i === 0 ? 'back' : ''}`, style: `animation-delay:${i * 60}ms` }))),
+        el('div', { class: 'row' }, [0, 1, 2, 3].map((i) => { const flat = fx.sticks ? fx.sticks[i] === '1' : i < flats; return el('span', { class: `st ${fx.phase === 'show' ? (flat ? 'flat' : 'round') : ''} ${fx.phase === 'show' && i === 0 ? 'mark' : ''} ${fx.phase === 'show' && fx.r === '빽도' && i === 0 ? 'back' : ''}`, style: `animation-delay:${i * 60}ms` }); })),
         fx.phase === 'show' ? el('div', { class: 'res' }, [el('b', { text: fx.r }), fx.again ? el('small', { text: '한 번 더!' }) : null]) : el('div', { class: 'res' }, [el('small', { text: `${seatOf(fx.seat)?.name || ''} 던지는 중…` })]),
       ]));
     }
@@ -1204,12 +1288,6 @@ export function setup(ctx) {
         el('button', { class: 'tw-btn pri', text: '저장', disabled: S.busy, onclick: () => act('saveTrackers', { roomId: r.id, trackers: list }, () => { S.trDraft = null; }) }),
         el('button', { class: 'tw-btn', text: '되돌리기', onclick: () => { S.trDraft = null; render(); } }),
       ]),
-      el('div', { class: 'tw-h', text: '규칙 — 고정(엔진·절대 안 바뀜) / 판정(엔진 결과 안에서 해석) / 자유(말로 흥정 가능)' }),
-      r.game === 'yut' ? el('div', { class: 'm', text: '윷 기본 규칙은 엔진에 들어 있고 늘 [고정]으로 들어가요.' }) : null,
-      ...(r.rules || []).map((u) => el('div', { class: 'tw-tr' }, [
-        el('div', { class: 'tw-row' }, [el('span', { class: 'tw-chip', text: GRADE_LABEL[u.grade] }), el('b', { style: 'flex:1', text: u.name }), el('button', { class: 'tw-btn', text: '빼기', onclick: () => act('saveRules', { roomId: r.id, rules: r.rules.filter((x) => x.id !== u.id) }) })]),
-        el('div', { class: 'm', style: 'white-space:pre-wrap', text: u.text.length > 240 ? `${u.text.slice(0, 240)}…` : u.text }),
-      ])),
       el('div', { class: 'tw-h', text: '로어북과 잇기 — 트래커 「## 이름 [모두|자리:이름|숨김]」 / 규칙 「## 이름 [고정|판정|자유]」, 다음 줄부터 본문' }),
       lorebookLink(r),
     ]);

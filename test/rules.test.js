@@ -102,3 +102,26 @@ test('장면: 판과 어긋난 토막은 버리고, 규칙 칸·사실 칸이 �
   r = await idle(f.ask, room.id);
   assert.ok(r.state.turns > turns || r.state.phase === 'over', '진행됨');
 });
+
+// 0.5.0: 엔진이 계산한 판 사실·몸짓 반복·닉네임·조사·윷가락 면
+import { yutFacts, actRepeats, nickOf, josa, throwSticks, yutEventText, YUT_GUIDE } from '../src/core.js';
+test('판 사실: 앞선 순서와 잡을 수 있는 거리는 엔진이 계산', () => {
+  const st = newYut([{ id: 'a' }, { id: 'b' }], 2);
+  st.players[0].pos = ['o6', 'o6']; st.players[1].pos = ['o2', 'home'];
+  const f = yutFacts(st, ['시르', '모카']).join('\n');
+  assert.match(f, /앞선 순서.*시르 28칸 > 모카 39칸/);
+  assert.match(f, /모카: 바깥 2번째 칸 말이 윷\(4칸\)면 시르의 바깥 6번째 칸 말을 잡음/);
+  assert.ok(!/시르: 대기/.test(f), '대기 말 없는 사람은 새 말 줄 없음');
+});
+test('몸짓 반복·닉네임·조사·윷가락 면', () => {
+  assert.ok(actRepeats('헤드셋을 눌러 내리며 낮게 웃는다', ['헤드셋을 한 손으로 눌러 내리며 낮게 웃는다']));
+  assert.ok(!actRepeats('윷가락을 집어 든다', ['헤드셋을 눌러 내리며']));
+  assert.equal(nickOf({ description: '닉네임: 시르 — 디스코드 친구들은 다 시르라고 부른다' }), '시르');
+  assert.equal(nickOf({ description: '그냥 사람' }), '');
+  assert.equal(josa('빽도', '은', '는'), '빽도는');
+  assert.equal(yutEventText({ type: 'capture', seat: 'a', victim: 'b', count: 1 }, (x) => ({ a: '시르', b: '모카' })[x]), '시르가 모카의 말 1개를 잡음! (한 번 더)');
+  let i = 0; const seq = [0.1, 0.9, 0.9, 0.9]; // 첫 가락만 배 → 빽도
+  const r = throwSticks(() => seq[i++]);
+  assert.equal(r.n, '빽도'); assert.equal(r.sticks, '1000');
+  assert.ok(YUT_GUIDE.some((g) => g.lines.some((x) => x.includes('무작위'))));
+});

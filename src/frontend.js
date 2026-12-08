@@ -1,4 +1,4 @@
-import { YUT_POS, nodeName, fmtLabel, fmtHM, fmtSpan, GAMES, yutPath, GRADE_LABEL } from './core.js';
+import { YUT_POS, nodeName, fmtLabel, fmtHM, fmtSpan, GAMES, yutPath, GRADE_LABEL, YUT_GUIDE } from './core.js';
 
 // 투게더 화면. 2026-12-08 Claude.
 // 창: 이세계 편지처럼 앱 화면 전체(mountApp app-overlay, Esc로 닫기). 안 되면 떠 있는 창 → 오른쪽 붙이기(dock).
@@ -103,7 +103,7 @@ width:100%;height:100%;display:flex;flex-direction:column;background:var(--tw-bg
 .tw-sticks .row{display:flex;gap:9px;justify-content:center}
 .tw-sticks .st{width:14px;height:70px;border-radius:7px;background:#d9b77c;border:2px solid #8a6a3a;display:inline-block}
 .tw-sticks.roll .st{animation:twroll .32s linear infinite}
-.tw-sticks .st.flat{background:#f6ead0}.tw-sticks .st.round{background:#9b6b32}.tw-sticks .st.back{background:#f6ead0;box-shadow:inset 0 0 0 3px #e8554e}
+.tw-sticks .st.mark{background-image:radial-gradient(circle at 50% 22%,#e8554e 0 3px,transparent 3.5px)}.tw-sticks .st.flat{background-color:#f6ead0}.tw-sticks .st.round{background-color:#9b6b32}.tw-sticks .st.back{background-color:#f6ead0;box-shadow:inset 0 0 0 3px #e8554e}
 .tw-sticks .res{margin-top:8px;color:#fff}.tw-sticks .res b{font-size:30px;display:block}.tw-sticks .res small{color:#f2b233;font-size:13px}
 @keyframes twroll{0%{transform:rotateX(0) translateY(0)}50%{transform:rotateX(180deg) translateY(-10px)}100%{transform:rotateX(360deg) translateY(0)}}
 .tw-big{font-size:30px;font-weight:800;fill:#7a2e14}
@@ -117,6 +117,8 @@ width:100%;height:100%;display:flex;flex-direction:column;background:var(--tw-bg
 .tw-tabs button:hover{color:var(--tw-tx)}.tw-tabs button.on{background:var(--tw-sub);color:var(--tw-tx)}
 .tw-log{flex:1;min-height:0;overflow:auto;padding:12px 14px;font-size:13px}
 .tw-rec>div{padding:3px 0}.tw-rec .say b{color:var(--tw-gold)}.tw-rec .say i{color:var(--tw-mu)}.tw-rec .game{color:var(--tw-mu)}.tw-rec .sys{color:var(--tw-mu);font-style:italic;opacity:.8}.tw-rec .win{color:var(--tw-gold);font-weight:700}.tw-rec .chat b{color:var(--tw-pri)}
+.tw-rec .eng{font-size:10px;font-weight:700;color:var(--tw-mu);border:1px solid var(--tw-bd);border-radius:5px;padding:0 4px;margin-right:6px;vertical-align:1px}.tw-rec .stk{margin-left:6px;letter-spacing:1px;color:var(--tw-mu);font-size:11px}
+.tw-guide .tw-card ul{margin:6px 0 0;padding-left:18px}.tw-guide .tw-card li{margin:2px 0;font-size:13px}
 .tw-talk{display:flex;flex-direction:column}
 .tw-empty{margin:auto;text-align:center;color:var(--tw-mu);font-size:13px;padding:30px 10px}
 .tw-m{display:flex;gap:9px;align-items:flex-start;margin-top:12px}
@@ -223,9 +225,9 @@ export function setup(ctx) {
         S.fx = { kind: 'banner', seat: l.seat }; render();
         if (!(await wait(mine ? 450 : 900, my))) return false;
       }
-      S.fx = { kind: 'sticks', phase: 'roll', r: ev.r, seat: l.seat }; render();
+      S.fx = { kind: 'sticks', phase: 'roll', r: ev.r, seat: l.seat, sticks: ev.sticks }; render();
       if (!(await wait(mine ? 650 : 950, my))) return false;
-      reveal(l.id); S.fx = { kind: 'sticks', phase: 'show', r: ev.r, seat: l.seat, again: ev.again }; render();
+      reveal(l.id); S.fx = { kind: 'sticks', phase: 'show', r: ev.r, seat: l.seat, again: ev.again, sticks: ev.sticks }; render();
       return wait(ev.again ? 1100 : 800, my);
     }
     if (l.kind === 'game' && ev.type === 'move') {
@@ -349,6 +351,7 @@ export function setup(ctx) {
         : el('span', { class: 'tw-logo', html: ICON }),
       el('div', { class: 'ttl' }, [el('b', { text: room ? room.title : '투게더' }), sub ? el('small', { text: sub }) : null]),
       el('span', { class: 'sp' }),
+      room ? el('button', { class: `tw-btn ${S.tab === 'rules' ? 'on' : ''}`, text: '📖 규칙', title: '이 게임의 규칙 안내', onclick: () => { S.tab = 'rules'; render(); } }) : null,
       room && room.status === 'open' ? el('button', { class: 'tw-btn', text: '마무리', title: '방을 닫고 기억을 남겨요', onclick: () => { S.closing = String(Math.max(10, (room.state?.turns || 0) * (S.st?.settings?.minutesPerTurn ?? 1))); render(); } }) : null,
       el('button', { class: 'tw-x', text: '✕', title: '닫기 (Esc) — 방은 그대로', 'aria-label': '닫기', onclick: () => toggle(false) }),
     ]);
@@ -456,8 +459,8 @@ export function setup(ctx) {
         actions(r),
       ]),
       el('div', { class: 'tw-side' }, [
-        el('div', { class: 'tw-tabs' }, [['talk', '대화'], ['log', '기록'], ['tracker', `규칙·트래커${r.trackers.length + (r.rules?.length || 0) ? ` ${r.trackers.length + (r.rules?.length || 0)}` : ''}`], ...(r.status === 'closed' ? [['memory', '기억']] : [])].map(([k, t]) => el('button', { class: S.tab === k ? 'on' : '', text: t, onclick: () => { S.tab = k; render(); } }))),
-        S.tab === 'tracker' ? trackerView(r) : S.tab === 'memory' ? el('div', { class: 'tw-log' }, [memoryCard(S.st?.rooms.find((x) => x.id === r.id) || r)]) : S.tab === 'log' ? logView(r) : talkView(r),
+        el('div', { class: 'tw-tabs' }, [['talk', '대화'], ['log', '기록'], ['rules', `규칙${r.rules?.length ? ` +${r.rules.length}` : ''}`], ['tracker', `트래커${r.trackers.length ? ` ${r.trackers.length}` : ''}`], ...(r.status === 'closed' ? [['memory', '기억']] : [])].map(([k, t]) => el('button', { class: S.tab === k ? 'on' : '', text: t, onclick: () => { S.tab = k; render(); } }))),
+        S.tab === 'rules' ? rulesView(r) : S.tab === 'tracker' ? trackerView(r) : S.tab === 'memory' ? el('div', { class: 'tw-log' }, [memoryCard(S.st?.rooms.find((x) => x.id === r.id) || r)]) : S.tab === 'log' ? logView(r) : talkView(r),
         talkInput(r),
       ]),
     ]);
@@ -528,11 +531,32 @@ export function setup(ctx) {
       ...visLog(r).map((l) => {
         const who = r.seats.find((s) => s.id === l.seat);
         if (l.kind === 'say' || l.kind === 'chat') return el('div', { class: l.kind }, [el('b', { text: `${who?.name || ''} ` }), l.act ? el('i', { text: `${l.act} ` }) : null, l.text ? `“${l.text}”` : null]);
+        if (l.kind === 'game' || l.kind === 'win') return el('div', { class: l.kind }, [el('span', { class: 'eng', text: '엔진' }), l.text, l.ev?.sticks ? el('span', { class: 'stk', title: '실제 나온 윷가락 면(■ 배 / □ 등, 첫 가락이 빽도 표시)', text: [...l.ev.sticks].map((x) => (x === '1' ? '■' : '□')).join('') }) : null]);
         return el('div', { class: l.kind, text: l.text });
       }),
     ]);
     setTimeout(() => { box.scrollTop = box.scrollHeight; }, 0);
     return box;
+  }
+  // 규칙 안내(사람이 읽는 것) + 이 방 설정 + 로어북에서 가져온 규칙(등급)
+  function rulesView(r) {
+    const st = r.state;
+    const order = st ? st.players.map((p) => r.seats.find((x) => x.id === p.seat)?.name || '').join(' → ') : '';
+    return el('div', { class: 'tw-log tw-guide' }, [
+      el('div', { class: 'tw-card' }, [
+        el('div', { class: 't', text: `${GAMES[r.game]?.name || r.game} — 이 방` }),
+        el('div', { class: 'm', text: [st ? `말 ${st.pieces}개씩` : '', '각자전(팀 없음)', order ? `순서 ${order}` : ''].filter(Boolean).join(' · ') }),
+      ]),
+      ...(r.game === 'yut' ? YUT_GUIDE : []).map((g) => el('div', { class: 'tw-card' }, [el('div', { class: 't', text: g.t }), el('ul', {}, g.lines.map((x) => el('li', { text: x })))])),
+      el('div', { class: 'tw-h', text: '이 방에 더한 규칙 — 고정(절대 안 바뀜) / 판정(엔진 결과 안에서 해석) / 자유(말로 흥정 가능)' }),
+      (r.rules || []).length ? null : el('div', { class: 'm', text: '없음. 로어북 항목 「## 이름 [고정|판정|자유]」을 아래에서 「규칙으로」 불러오면 캐릭터들도 그 규칙을 따라요.' }),
+      ...(r.rules || []).map((u) => el('div', { class: 'tw-tr' }, [
+        el('div', { class: 'tw-row' }, [el('span', { class: 'tw-chip', text: GRADE_LABEL[u.grade] }), el('b', { style: 'flex:1', text: u.name }), el('button', { class: 'tw-btn', text: '빼기', onclick: () => act('saveRules', { roomId: r.id, rules: r.rules.filter((x) => x.id !== u.id) }) })]),
+        el('div', { class: 'm', style: 'white-space:pre-wrap', text: u.text.length > 240 ? `${u.text.slice(0, 240)}…` : u.text }),
+      ])),
+      el('div', { class: 'tw-h', text: '로어북에서 가져오기' }),
+      lorebookLink(r),
+    ]);
   }
   // 판 아래 사건 한 줄 + 남은 결과
   function eventLine(r, st) {
@@ -555,7 +579,7 @@ export function setup(ctx) {
     if (fx?.kind === 'sticks') {
       const flats = STICK_FLATS[fx.r] ?? 0;
       over.push(el('div', { class: `tw-sticks ${fx.phase}` }, [
-        el('div', { class: 'row' }, [0, 1, 2, 3].map((i) => el('span', { class: `st ${fx.phase === 'show' ? (i < flats ? 'flat' : 'round') : ''} ${fx.phase === 'show' && fx.r === '빽도' && i === 0 ? 'back' : ''}`, style: `animation-delay:${i * 60}ms` }))),
+        el('div', { class: 'row' }, [0, 1, 2, 3].map((i) => { const flat = fx.sticks ? fx.sticks[i] === '1' : i < flats; return el('span', { class: `st ${fx.phase === 'show' ? (flat ? 'flat' : 'round') : ''} ${fx.phase === 'show' && i === 0 ? 'mark' : ''} ${fx.phase === 'show' && fx.r === '빽도' && i === 0 ? 'back' : ''}`, style: `animation-delay:${i * 60}ms` }); })),
         fx.phase === 'show' ? el('div', { class: 'res' }, [el('b', { text: fx.r }), fx.again ? el('small', { text: '한 번 더!' }) : null]) : el('div', { class: 'res' }, [el('small', { text: `${seatOf(fx.seat)?.name || ''} 던지는 중…` })]),
       ]));
     }
@@ -671,12 +695,6 @@ export function setup(ctx) {
         el('button', { class: 'tw-btn pri', text: '저장', disabled: S.busy, onclick: () => act('saveTrackers', { roomId: r.id, trackers: list }, () => { S.trDraft = null; }) }),
         el('button', { class: 'tw-btn', text: '되돌리기', onclick: () => { S.trDraft = null; render(); } }),
       ]),
-      el('div', { class: 'tw-h', text: '규칙 — 고정(엔진·절대 안 바뀜) / 판정(엔진 결과 안에서 해석) / 자유(말로 흥정 가능)' }),
-      r.game === 'yut' ? el('div', { class: 'm', text: '윷 기본 규칙은 엔진에 들어 있고 늘 [고정]으로 들어가요.' }) : null,
-      ...(r.rules || []).map((u) => el('div', { class: 'tw-tr' }, [
-        el('div', { class: 'tw-row' }, [el('span', { class: 'tw-chip', text: GRADE_LABEL[u.grade] }), el('b', { style: 'flex:1', text: u.name }), el('button', { class: 'tw-btn', text: '빼기', onclick: () => act('saveRules', { roomId: r.id, rules: r.rules.filter((x) => x.id !== u.id) }) })]),
-        el('div', { class: 'm', style: 'white-space:pre-wrap', text: u.text.length > 240 ? `${u.text.slice(0, 240)}…` : u.text }),
-      ])),
       el('div', { class: 'tw-h', text: '로어북과 잇기 — 트래커 「## 이름 [모두|자리:이름|숨김]」 / 규칙 「## 이름 [고정|판정|자유]」, 다음 줄부터 본문' }),
       lorebookLink(r),
     ]);
