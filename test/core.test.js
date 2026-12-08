@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   moveTo, forward, toGo, throwSticks, newYut, yutOptions, applyThrow, applyMove, yutAuto, yutObvious, YUT,
-  trackersFromText, trackersToText, visibleTrackers, buildInjection, parseLoose, storyNow, relOf, storyCastOf, mkMin,
+  trackersFromText, trackersToText, visibleTrackers, buildInjection, parseLoose, storyNow, relOf, storyCastOf, mkMin, parseBeats, logLine, buildTableMessages,
 } from '../src/core.js';
 
 const R = Object.fromEntries(YUT.map((r) => [r.n, r]));
@@ -142,4 +142,13 @@ test('본편 읽기: 시간·장소·관계, 캐릭터 목록', () => {
   assert.equal(n.place, '태오의 자취방');
   assert.equal(relOf(n.rel, ['태오']), '태오 → 신우: 오랜 친구');
   assert.deepEqual(storyCastOf({ metadata: { story_group: { on: true, cast: [{ id: 'x', name: '태오' }] } } }), [{ id: 'x', name: '태오' }]);
+});
+test('테이블 장면 읽기: 이름 맞추기, 사용자 자리 버림, 기록 줄', () => {
+  const room = { seats: [{ id: 'me', name: '연희', me: true }, { id: 's1', name: '콜백' }, { id: 's2', name: '모카' }], log: [], flow: [], game: 'yut', story: {} };
+  const b = parseBeats({ beats: [{ who: '콜백', act: '*코로 웃는다*', say: '"됐고"' }, { who: '연희', say: '안 됨' }, { who: '모카(한소라)', say: 'ㅋㅋ' }, { who: '없는사람', say: 'x' }] }, room);
+  assert.deepEqual(b, [{ seat: 's1', act: '코로 웃는다', say: '됐고' }, { seat: 's2', act: '', say: 'ㅋㅋ' }]);
+  assert.equal(logLine(room, { kind: 'say', seat: 's1', act: '코로 웃는다', text: '됐고' }), '콜백: (코로 웃는다) "됐고"');
+  const m = buildTableMessages({ room, cast: [{ seat: room.seats[1], card: 'GM' }, { seat: room.seats[2], card: '대학원생' }], me: '연희', task: '연희가 말했다' });
+  assert.ok(m[0].content.includes('Only these people may appear in beats: 콜백, 모카') && m[0].content.includes("Never write 연희's words"));
+  assert.ok(m[1].content.includes('## 콜백\nGM') && m[1].content.includes('[지금]\n연희가 말했다'));
 });

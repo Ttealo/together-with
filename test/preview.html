@@ -15,7 +15,10 @@ const llm = async (req) => {
   if (sys.startsWith('A game session')) return '{"line":"태오·하윤과 자취방에서 윷놀이 — 태오 역전승","result":"태오 승","scenes":["하윤이 모를 던지고 소리 지름"],"feelings":[{"name":"하윤","text":"태오에게 조금 분함"}],"hooks":["다음 주 재대결"]}';
   if (sys.startsWith('Summarize')) return '- 초반은 하윤이 앞섬';
   const ids = [...u.matchAll(/^(\d+:\S+) = /gm)].map((m) => m[1]);
-  return JSON.stringify({ choice: ids[0] || '', say: lines[n++ % lines.length], mood: '신남' });
+  const who = (u.match(/\[지금\]\n(\S+)의 차례/) || [])[1];
+  const k = n++;
+  if (ids.length) return JSON.stringify({ choice: ids[0], beats: [{ who, act: '윷가락을 손끝으로 굴리며 판을 내려다본다', say: lines[k % lines.length] }, { who: who === '태오' ? '하윤' : '태오', say: '빨리 좀 해~' }] });
+  return JSON.stringify({ beats: [{ who: '태오', act: '코로 짧게 웃는다', say: '봤냐? 이게 실력이다.' }, { who: '하윤', act: '턱을 괸다', say: '운이잖아 그거.' }, { who: '태오', say: '운도 실력이야.' }] });
 };
 const api = {
   log: console, userStorage: {

@@ -357,7 +357,10 @@ export function logPush(room, entry) {
   }
 }
 export const seatName = (room, id) => room.seats.find((s) => s.id === id)?.name || id;
-export const logLine = (room, l) => (l.kind === 'say' || l.kind === 'chat' ? `${seatName(room, l.seat)}: "${l.text}"` : l.text);
+export const logLine = (room, l) => {
+  if (l.kind !== 'say' && l.kind !== 'chat') return l.text;
+  return `${seatName(room, l.seat)}: ${l.act ? `(${l.act}) ` : ''}${l.text ? `"${l.text}"` : ''}`.trim();
+};
 
 // ══════════ 본편에 넣을 글 ══════════
 // rooms: 색인(index.json)의 항목들. 출처가 이 채팅인 방만 넘어온다.
@@ -386,33 +389,59 @@ export function buildInjection(rooms, { storyTime = null, limit = 8 } = {}) {
 
 // ══════════ 모델 메시지 ══════════
 export const PROMPTS = {
-  seat: `You are {{name}}, sitting at a casual game table with people you know, playing {{game}}. This happens outside the main story but it is real: you are the same person (personality, speech style, relationships, what you know).
-Play the way this person would — competitive, careless, petty, generous, showing off — not like an optimal engine. React honestly to luck and to the others.
+  table: `You play the people sitting at a casual game table with {{me}} (the user), playing {{game}}. This happens outside the main story but it is real: each person is the same person as in their card (personality, speech style, relationships, what they know).
+Write the next short moment at the table as a sequence of beats, like a slow scene in a story. Each person acts and talks in their own way (competitive, careless, petty, generous, showing off, teasing, quiet), and they react to {{me}} AND to each other: banter, side remarks, rivalry, inside jokes. Not everyone must speak; choose who would naturally react, and let one remark set off another.
 Reply with ONLY one JSON object:
-{"choice": "<one option id from the list, or empty if no choice is asked>", "say": "<what you say out loud at the table, Korean, natural speech, 0-2 short sentences; empty if you'd stay quiet>", "mood": "<one Korean word>", "aside": "<private thought, Korean, one short sentence>"}
-Never speak for other people, never narrate the dice or invent results.`,
+{"choice": "<option id if a choice is asked, else empty>", "beats": [{"who": "<exact name>", "act": "<visible action or expression, Korean, short, optional>", "say": "<what they say out loud, Korean natural speech, 0-2 short sentences, optional>"}]}
+Rules: 1-{{max}} beats, in the order they happen. Only these people may appear in beats: {{names}}. Never write {{me}}'s words, actions or thoughts. Never narrate dice or invent game events; the engine decides those and they are already in the log.`,
   flow: `Summarize the older part of a game table log into 3-6 short Korean lines: how the game went, who led, notable moments, the mood and jokes between people. Keep names. Output only the lines, each starting with "- ".`,
   close: `A game session at a table has ended. From the table summary and log, write the memory that the people at the table will keep. Output ONLY JSON:
 {"line": "<one Korean line: when-ish, who, game, result, one memorable detail>", "result": "<Korean, who won / how it ended>", "scenes": ["<1-3 memorable moments, Korean, one sentence each>"], "feelings": [{"name": "<person>", "text": "<how they feel after the game, toward whom, Korean, one sentence>"}], "hooks": ["<0-2 things that may come up later: rematch promise, a bet, a teasing point>"]}
 Base everything on the log. Do not invent events.`,
 };
 const fill = (t, vars) => t.replace(/\{\{(\w+)\}\}/g, (_, k) => (vars[k] ?? ''));
-export function buildSeatMessages({ room, seat, card = '', rel = '', past = [], board = '', task, recent = 24, trackers = [] }) {
-  const sys = fill(PROMPTS.seat, { name: seat.name, game: GAMES[room.game]?.name || room.game });
-  const others = room.seats.filter((s) => s.id !== seat.id).map((s) => s.name).join(', ');
+// 테이블 장면: AI 자리 모두를 한 번에 굴린다. cast = [{ seat, card, past: [], trackers: [] }]
+export function buildTableMessages({ room, cast, me = '', meNote = '', rel = '', board = '', task, recent = 24, trackers = [], maxBeats = 5 }) {
+  const names = cast.map((c) => c.seat.name);
+  const sys = fill(PROMPTS.table, { me: me || '나', game: GAMES[room.game]?.name || room.game, names: names.join(', '), max: String(maxBeats) });
   const log = room.log.slice(-recent).map((l) => logLine(room, l)).filter(Boolean);
+  const NL = '\n';
+  const people = cast.map((c) => [
+    `## ${c.seat.name}`,
+    c.card || '',
+    c.past?.length ? `지난 놀이 기억: ${c.past.join(' / ')}` : '',
+    c.trackers?.length ? `혼자 아는 것: ${c.trackers.map((t) => `${t.name}: ${t.value}`).join(' / ')}` : '',
+  ].filter(Boolean).join(NL));
   const u = [
-    `[너] ${seat.name}${card ? `\n${card}` : ''}`,
-    `[같이 앉은 사람] ${others}${rel ? `\n관계: ${rel}` : ''}`,
+    `[테이블의 사람들 — 네가 굴릴 인물]${NL}${people.join(NL + NL)}`,
+    `[${me || '나'} — 사용자, 쓰지 않음]${meNote ? NL + meNote : ''}${rel ? `${NL}관계: ${rel}` : ''}`,
     room.story?.place ? `[장소] ${room.story.place}${room.story.startAt != null ? ` · 시작 ${fmtLabel(room.story.startAt)}` : ''}` : '',
-    past.length ? `[지난 놀이 기억]\n${past.map((p) => `- ${p}`).join('\n')}` : '',
-    room.flow.length ? `[앞부분 흐름]\n${room.flow.join('\n')}` : '',
-    log.length ? `[최근 기록]\n${log.join('\n')}` : '',
-    trackers.length ? `[트래커]\n${trackers.map((t) => `${t.name}: ${t.value}`).join('\n')}` : '',
-    board ? `[판]\n${board}` : '',
-    `[지금 할 일]\n${task}`,
-  ].filter(Boolean).join('\n\n');
+    room.flow.length ? `[앞부분 흐름]${NL}${room.flow.join(NL)}` : '',
+    log.length ? `[최근 기록]${NL}${log.join(NL)}` : '',
+    trackers.length ? `[트래커]${NL}${trackers.map((t) => `${t.name}: ${t.value}`).join(NL)}` : '',
+    board ? `[판]${NL}${board}` : '',
+    `[지금]${NL}${task}`,
+  ].filter(Boolean).join(NL + NL);
   return [{ role: 'system', content: sys }, { role: 'user', content: u }];
+}
+// 모델 답 → 장면 조각들 [{ seat, act, say }]. 이름은 AI 자리에만 맞춘다(사용자 자리는 버림).
+export function parseBeats(out, room) {
+  const ais = room.seats.filter((s) => !s.me);
+  const find = (n) => {
+    const x = str(n, 40).trim();
+    if (!x) return null;
+    return ais.find((s) => s.name === x) || ais.find((s) => x.includes(s.name) || s.name.includes(x)) || null;
+  };
+  const beats = [];
+  for (const b of (Array.isArray(out?.beats) ? out.beats : []).slice(0, 8)) {
+    const s = find(b?.who);
+    if (!s) continue;
+    const act = cut(str(b?.act, 300).replace(/^[*_(\s]+|[*_)\s]+$/g, ''), 140);
+    const say = cleanSay(b?.say);
+    if (act || say) beats.push({ seat: s.id, act, say });
+  }
+  if (!beats.length && out?.say && ais.length === 1) beats.push({ seat: ais[0].id, act: '', say: cleanSay(out.say) });
+  return beats;
 }
 export function buildFlowMessages(room, lines) {
   return [{ role: 'system', content: PROMPTS.flow }, { role: 'user', content: `${GAMES[room.game]?.name || room.game} — ${room.seats.map((s) => s.name).join(', ')}\n${room.flow.length ? `이미 정리된 흐름:\n${room.flow.join('\n')}\n\n` : ''}정리할 기록:\n${lines.join('\n')}` }];
@@ -425,7 +454,7 @@ export function buildCloseMessages(room, resultText) {
 export function parseLoose(text) {
   const t = String(text || '').replace(/```(?:json)?/gi, '').trim();
   const a = t.indexOf('{'), b = t.lastIndexOf('}');
-  if (a >= 0 && b > a) { try { const o = JSON.parse(t.slice(a, b + 1)); if (o && typeof o === 'object') return o; } catch {} }
+  if (a >= 0 && b > a) { try { const o = JSON.parse(t.slice(a, b + 1).replace(/,\s*([}\]])/g, '$1')); if (o && typeof o === 'object') return o; } catch {} }
   const out = {};
   for (const k of ['choice', 'say', 'mood', 'aside', 'line', 'result']) {
     const m = t.match(new RegExp(`"${k}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`));
@@ -444,7 +473,7 @@ const SETTINGS = 'settings.json';
 const INDEX = 'rooms/index.json';
 const ID_RE = /^[A-Za-z0-9_-]{4,80}$/;
 const roomPath = (id) => `rooms/${id}.json`;
-const DEFAULTS = { connectionId: '', summaryConnectionId: '', temperature: 0.9, maxTokens: 600, chatter: 'normal', autoRun: 'toMe', flowAt: 60, recent: 24, minutesPerTurn: 1, pastLimit: 3 };
+const DEFAULTS = { connectionId: '', summaryConnectionId: '', temperature: 0.9, maxTokens: 900, chatter: 'normal', autoRun: 'step', pace: 'normal', flowAt: 60, recent: 24, minutesPerTurn: 1, pastLimit: 3 };
 export const cleanSettings = (s = {}) => ({
   connectionId: str(s.connectionId, 80),
   summaryConnectionId: str(s.summaryConnectionId, 80),
@@ -452,6 +481,7 @@ export const cleanSettings = (s = {}) => ({
   maxTokens: clampInt(s.maxTokens, 200, 4000, DEFAULTS.maxTokens),
   chatter: ['off', 'low', 'normal'].includes(s.chatter) ? s.chatter : DEFAULTS.chatter,
   autoRun: ['toMe', 'step'].includes(s.autoRun) ? s.autoRun : DEFAULTS.autoRun,
+  pace: ['slow', 'normal', 'fast'].includes(s.pace) ? s.pace : DEFAULTS.pace,
   flowAt: clampInt(s.flowAt, 30, 400, DEFAULTS.flowAt),
   recent: clampInt(s.recent, 8, 80, DEFAULTS.recent),
   minutesPerTurn: clampInt(s.minutesPerTurn, 0, 10, DEFAULTS.minutesPerTurn),
@@ -473,7 +503,6 @@ export function cleanRoom(r = {}) {
     trackers: (Array.isArray(r.trackers) ? r.trackers : []).map(cleanTracker).slice(0, 30),
     story: { startAt: Number.isFinite(r.story?.startAt) ? r.story.startAt : null, endAt: Number.isFinite(r.story?.endAt) ? r.story.endAt : null, place: str(r.story?.place, 120), minutes: clampInt(r.story?.minutes, 0, 10000, 0) },
     memoryMode: MEMORY_MODES.includes(r.memoryMode) ? r.memoryMode : 'summary', memory: cleanMemory(r.memory || {}),
-    says: r.says && typeof r.says === 'object' ? r.says : {}, // 좌석별 마지막 한마디(화면 말풍선)
   };
 }
 const indexEntry = (room) => ({
@@ -507,7 +536,7 @@ export function start(api, opts = {}) {
     return next;
   };
   const running = new Set(); // `${user}:${roomId}` AI 차례 진행 중
-  const thinking = new Map(); // `${user}:${roomId}` → seatId
+  const thinking = new Map(); // `${user}:${roomId}` → seatId | 'table'
 
   // ── 저장 ──
   const readJson = async (path, user, fallback) => {
@@ -591,34 +620,55 @@ export function start(api, opts = {}) {
     return String(text || '').replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>\s*/gi, '').trim();
   };
 
-  // 좌석 하나에게 묻기(선택·반응·대답). 실패해도 흐름을 끊지 않는다 → null
+  // ── 테이블 장면: AI 자리 모두를 한 번에(모델 1회) ──
+  // 반응·잡담·고르기를 한 장면으로: 서로 주고받는 말이 나오게. 실패해도 흐름을 끊지 않는다 → { choice: '', beats: [] }
   const pastFor = (idx, room, seat, settings) => idx
     .filter((r) => r.status === 'closed' && r.id !== room.id && r.memoryMode !== 'off' && r.seatNames.includes(seat.name))
     .sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0)).slice(0, settings.pastLimit)
     .map((r) => r.memory?.line || r.title);
-  const askSeat = async (room, seat, task, user, settings, { board = true } = {}) => {
+  const personaNote = async (room, user) => {
     try {
-      const card = seat.characterId ? cardText(await getChar(seat.characterId, user)) : '';
+      if (!room.originChatId) return '';
+      const chat = await api.chats.get(room.originChatId, user);
+      const p = await personaFor(chat, user);
+      const t = str(p?.description, 4000).replace(/<!--[\s\S]*?-->/g, '').trim();
+      return t.length > 700 ? `${t.slice(0, 700)}…` : t;
+    } catch { return ''; }
+  };
+  const tableScene = async (room, user, settings, task, { chooser = null, maxBeats = 5 } = {}) => {
+    const key = `${user}:${room.id}`;
+    thinking.set(key, chooser ? chooser.id : 'table'); push(user, room.id);
+    try {
+      const idx = await loadIndex(user);
+      const ais = room.seats.filter((s) => !s.me);
+      const each = ais.length > 2 ? 900 : 1300;
+      const cast = [];
+      for (const seat of ais) {
+        let card = seat.characterId ? cardText(await getChar(seat.characterId, user)) : '';
+        if (card.length > each) card = `${card.slice(0, each)}…`;
+        cast.push({ seat, card, past: pastFor(idx, room, seat, settings), trackers: room.trackers.filter((t) => t.scope === 'seat' && t.seat === seat.id) });
+      }
+      const me = room.seats.find((s) => s.me);
       let rel = '';
-      if (room.originChatId) { const me = room.seats.find((s) => s.me); rel = relOf(storyNow(await chatMessages(room.originChatId)).rel, [seat.name, me?.name].filter(Boolean)); }
-      const msgs = buildSeatMessages({
-        room, seat, card, rel, past: pastFor(await loadIndex(user), room, seat, settings),
-        board: board && room.game === 'yut' && room.state ? yutBoardText(room.state, room.state.players.map((p) => seatName(room, p.seat))) : '',
-        task, recent: settings.recent, trackers: visibleTrackers(room.trackers, seat.id),
+      if (room.originChatId) rel = relOf(storyNow(await chatMessages(room.originChatId)).rel, room.seats.map((s) => s.name));
+      const msgs = buildTableMessages({
+        room, cast, me: me?.name || '나', meNote: await personaNote(room, user), rel,
+        board: room.game === 'yut' && room.state ? yutBoardText(room.state, nameList(room)) : '',
+        task, recent: settings.recent, trackers: visibleTrackers(room.trackers, null), maxBeats,
       });
-      return parseLoose(await callLLM(user, msgs, settings));
-    } catch (e) { log('warn', `${seat.name} 응답 실패 — ${e?.message || e}`); return null; }
+      const out = parseLoose(await callLLM(user, msgs, settings));
+      const beats = parseBeats(out, room);
+      for (const b of beats) logPush(room, { kind: 'say', seat: b.seat, act: b.act, text: b.say });
+      return { choice: str(out?.choice, 40).trim(), beats };
+    } catch (e) { log('warn', `테이블 장면 실패 — ${e?.message || e}`); return { choice: '', beats: [] }; }
+    finally { thinking.delete(key); }
   };
-  const say = (room, seat, out) => {
-    const s = cleanSay(out?.say);
-    if (!s) return;
-    logPush(room, { kind: 'say', seat: seat.id, text: s, mood: str(out?.mood, 20), aside: str(out?.aside, 200) });
-    room.says[seat.id] = { text: s, mood: str(out?.mood, 20), at: Date.now() };
-  };
+  const snapOf = (st) => ({ pos: st.players.map((p) => p.pos.slice()), last: st.last ? { ...st.last } : null, results: st.results.map((r) => r.n), turn: st.turn });
   const logEvents = (room, evs) => {
+    const snap = room.state ? snapOf(room.state) : null;
     for (const ev of evs || []) {
       const t = yutEventText(ev, (s) => seatName(room, s));
-      if (t) logPush(room, { kind: ev.type === 'win' ? 'win' : 'game', seat: ev.seat, text: t });
+      if (t) logPush(room, { kind: ev.type === 'win' ? 'win' : 'game', seat: ev.seat, text: t, ...(snap ? { snap } : {}) });
     }
   };
 
@@ -638,50 +688,51 @@ export function start(api, opts = {}) {
   };
 
   // ── 윷놀이: AI 차례 진행 ──
+  // 한 번 부르면 AI 한 사람의 차례 하나를 끝까지(던짐 → 고르기+장면 → 결과 → 반응 장면) 하고 멈춘다.
+  // 「한 사람씩」이면 거기서 사용자의 「다음」을 기다리고, 「내 차례까지」면 이어서 다음 AI 차례.
   const nameList = (room) => room.state.players.map((p) => seatName(room, p.seat));
   const curSeat = (room) => room.seats.find((s) => s.id === room.state.players[room.state.turn].seat);
-  // 사건 뒤 반응(수다 「보통」에서만): 잡힌 AI, 잡은 AI(고르지 않고 자동으로 움직였을 때)
-  const reactTo = async (room, evs, user, settings, chose) => {
-    if (settings.chatter !== 'normal') return;
-    let n = 0;
-    for (const ev of evs) {
-      if (n >= 2) break;
-      if (ev.type === 'capture') {
-        const victim = room.seats.find((s) => s.id === ev.victim);
-        if (victim && !victim.me) { n++; thinking.set(`${user}:${room.id}`, victim.id); push(user, room.id); say(room, victim, await askSeat(room, victim, `방금 ${seatName(room, ev.seat)}이(가) 네 말 ${ev.count}개를 잡아서 출발점으로 돌려보냈다. 한마디 반응해. choice는 비워 둬.`, user, settings)); }
-        const by = room.seats.find((s) => s.id === ev.seat);
-        if (by && !by.me && !chose) { n++; thinking.set(`${user}:${room.id}`, by.id); push(user, room.id); say(room, by, await askSeat(room, by, `방금 네가 ${seatName(room, ev.victim)}의 말을 잡았다(한 번 더 던짐). 한마디. choice는 비워 둬.`, user, settings)); }
-      } else if (ev.type === 'win') {
-        for (const s of room.seats.filter((x) => !x.me).slice(0, 2)) { n++; thinking.set(`${user}:${room.id}`, s.id); push(user, room.id); say(room, s, await askSeat(room, s, ev.seat === s.id ? '네가 이겼다! 한마디.' : `${seatName(room, ev.seat)}이(가) 이겼다. 한마디. choice는 비워 둬.`, user, settings)); }
-      }
-    }
-    thinking.delete(`${user}:${room.id}`);
-  };
-  const aiStep = async (room, user, settings) => {
+  const evLine = (room, evs) => evs.map((e) => yutEventText(e, (s) => seatName(room, s))).filter(Boolean).join(' / ');
+  const aiTurn = async (room, user, settings, beat) => {
     const st = room.state;
     const seat = curSeat(room);
-    if (st.phase === 'throw') {
-      const r = throwSticks(secureRand);
-      const evs = applyThrow(st, r);
-      logEvents(room, evs);
-      if (r.n === '모' && settings.chatter === 'normal' && secureRand() < 0.6) { thinking.set(`${user}:${room.id}`, seat.id); push(user, room.id); say(room, seat, await askSeat(room, seat, '방금 네가 모를 던졌다! 한마디. choice는 비워 둬.', user, settings)); thinking.delete(`${user}:${room.id}`); }
-      return;
+    if (!seat || seat.me) return;
+    const startTurns = st.turns;
+    const happened = []; // 이 차례에 일어난 일(엔진)
+    let talked = false, guard = 0;
+    while (st.phase !== 'over' && st.turns === startTurns && guard++ < 40) {
+      if (st.phase === 'throw') {
+        const evs = applyThrow(st, throwSticks(secureRand));
+        logEvents(room, evs); happened.push(...evs);
+        await beat();
+        continue;
+      }
+      if (st.phase !== 'move') break;
+      const opts = yutOptions(st);
+      let pick = null;
+      if (!yutObvious(st) && settings.chatter !== 'off') {
+        const names = nameList(room);
+        const sc = await tableScene(room, user, settings,
+          `${seat.name}의 차례. 방금 던진 결과: ${st.results.map((r) => r.n).join(', ')}. ${seat.name}이(가) 아래에서 하나를 골라 choice에 id를 적는다. ${seat.name}이(가) 고민하거나 고르면서 보이는 행동·말을 먼저, 그걸 본 다른 사람들의 짧은 참견을 뒤에(없어도 됨).\n${opts.map((o) => `${o.id} = ${optionLabel(o, names)}`).join('\n')}`,
+          { chooser: seat, maxBeats: 4 });
+        if (sc.beats.length) talked = true;
+        pick = opts.find((o) => o.id === sc.choice) || null;
+        await beat();
+      }
+      if (!pick) pick = yutAuto(st);
+      if (!pick) break;
+      const evs = applyMove(st, pick.id);
+      logEvents(room, evs); happened.push(...evs);
+      await beat();
     }
-    if (st.phase !== 'move') return;
-    const opts = yutOptions(st);
-    let pick = null, chose = false;
-    if (!yutObvious(st)) {
-      thinking.set(`${user}:${room.id}`, seat.id); push(user, room.id);
-      const names = nameList(room);
-      const out = await askSeat(room, seat, `네 차례. 아래에서 하나 골라 choice에 id를 적어. 고르면서 한마디 해도 좋다.\n${opts.map((o) => `${o.id} = ${optionLabel(o, names)}`).join('\n')}`, user, settings);
-      thinking.delete(`${user}:${room.id}`);
-      if (out) { say(room, seat, out); pick = opts.find((o) => o.id === str(out.choice, 40).trim()) || null; chose = !!pick; }
+    // 차례 끝 반응: 잡기·승리는 늘, 아무 말 없이 지나간 차례는 「보통」일 때
+    const big = happened.some((e) => e.type === 'capture' || e.type === 'win' || (e.type === 'throw' && (e.r === '모' || e.r === '윷')));
+    if (settings.chatter === 'normal' ? (big || !talked) : settings.chatter === 'low' ? happened.some((e) => e.type === 'win') : false) {
+      const sc = await tableScene(room, user, settings,
+        `${seat.name}의 차례가 이렇게 지나갔다: ${evLine(room, happened) || '별일 없음'}. 이 결과에 대한 ${seat.name}의 반응(행동·말)과, 그걸 본 다른 사람들의 반응·참견을 장면으로. 앞 차례(최근 기록)에 있었던 일을 받아쳐도 된다.`,
+        { maxBeats: big ? 5 : 3 });
+      if (sc.beats.length) await beat();
     }
-    if (!pick) pick = yutAuto(st);
-    if (!pick) return;
-    const evs = applyMove(st, pick.id);
-    logEvents(room, evs);
-    await reactTo(room, evs || [], user, settings, chose);
   };
   const runAI = (roomId, user) => {
     const key = `${user}:${roomId}`;
@@ -690,27 +741,34 @@ export function start(api, opts = {}) {
     (async () => {
       try {
         const settings = await loadSettings(user);
-        let startTurn = null, guard = 0;
+        let guard = 0;
         for (;;) {
-          if (++guard > 400) break;
+          if (++guard > 200) break;
           const stop = await serial(`room:${user}:${roomId}`, async () => {
             const room = await loadRoom(roomId, user);
             if (!room || room.status !== 'open' || room.game !== 'yut' || !room.state || room.state.phase === 'over') return true;
             const seat = curSeat(room);
             if (!seat || seat.me) return true;
-            if (settings.autoRun === 'step') { if (startTurn == null) startTurn = room.state.turns; else if (room.state.turns !== startTurn) return true; }
-            await aiStep(room, user, settings);
+            const beat = async () => { await saveRoom(room, user); push(user, roomId); await sleep(DELAY); };
+            await aiTurn(room, user, settings, beat);
             await maybeFlow(room, user, settings);
             await saveRoom(room, user);
-            return false;
+            return settings.autoRun === 'step';
           });
           push(user, roomId);
           if (stop) break;
-          await sleep(DELAY);
+          await sleep(DELAY * 3);
         }
       } catch (e) { log('warn', `AI 진행 실패 — ${e?.message || e}`); try { api.sendToFrontend({ type: 'error', roomId, error: e?.message || String(e) }, user); } catch {} }
       finally { running.delete(key); thinking.delete(key); push(user, roomId); }
     })();
+  };
+  // 사용자 차례 뒤: 판이 끝났으면 반응 장면, 아니면 다음 AI 차례(그 장면이 방금 일을 받아친다)
+  const afterMine = async (room, evs, user, settings) => {
+    if (evs.some((e) => e.type === 'win') && settings.chatter !== 'off') {
+      const me = room.seats.find((s) => s.me);
+      await tableScene(room, user, settings, `${me.name}이(가) 이겼다(${evLine(room, evs)}). 다들 성격대로 반응하는 장면.`, { maxBeats: 5 });
+    }
   };
 
   // ── 화면에 보낼 방 ──
@@ -795,7 +853,7 @@ export function start(api, opts = {}) {
         if (!evs) throw new Error('그 수는 둘 수 없어요.');
         logEvents(room, evs);
         const settings = await loadSettings(user);
-        await reactTo(room, evs, user, settings, false);
+        await afterMine(room, evs, user, settings);
         await maybeFlow(room, user, settings);
         await saveRoom(room, user);
         return room;
@@ -803,7 +861,7 @@ export function start(api, opts = {}) {
       runAI(roomId, user);
       return { room: publicRoom(room, user) };
     },
-    // 테이블 잡담: 이름을 부르면 그 사람(최대 2명), 묻는 말이면 한 명이 바로 답한다. 그냥 하는 말이면 다음 차례에 반영.
+    // 테이블 잡담: 사용자가 말하면 테이블 전체가 한 장면으로 받는다(불린 사람은 꼭, 나머지는 성격대로, 서로도 주고받음). 판은 안 움직인다.
     async chat({ roomId, text }, user) {
       const t = str(text, 600).trim();
       if (!t) throw new Error('할 말을 적어 주세요.');
@@ -811,15 +869,12 @@ export function start(api, opts = {}) {
       const room = await withRoom(roomId, user, async (room) => {
         const me = room.seats.find((s) => s.me);
         logPush(room, { kind: 'chat', seat: me.id, text: t });
-        const ais = room.seats.filter((s) => !s.me);
-        let who = ais.filter((s) => t.includes(s.name) || t.includes(s.name.slice(-2))).slice(0, 2);
-        if (!who.length && /[?？]\s*$|(까|니|냐|지|어|래)\s*[?？]?$/.test(t) && ais.length) who = [ais[Math.floor(secureRand() * ais.length)]];
+        await saveRoom(room, user); push(user, room.id);
         if (room.status === 'open' && settings.chatter !== 'off') {
-          for (const s of who) {
-            thinking.set(`${user}:${room.id}`, s.id); push(user, room.id);
-            say(room, s, await askSeat(room, s, `${me.name}이(가) 방금 이렇게 말했다: "${t}". 대답해. choice는 비워 둬.`, user, settings));
-          }
-          thinking.delete(`${user}:${room.id}`);
+          const named = room.seats.filter((s) => !s.me && (t.includes(s.name) || t.includes(s.name.slice(-2))));
+          await tableScene(room, user, settings,
+            `${me.name}이(가) 테이블에 방금 이렇게 말했다: "${t}"\n${named.length ? `${named.map((s) => s.name).join(', ')}은(는) 불렸으니 꼭 대답한다. ` : ''}다른 사람들도 성격대로 받아치거나 끼어들고, 서로 말을 주고받아도 된다. 게임은 진행하지 않는다.`,
+            { maxBeats: 5 });
         }
         await maybeFlow(room, user, settings);
         await saveRoom(room, user);

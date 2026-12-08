@@ -357,7 +357,10 @@ export function logPush(room, entry) {
   }
 }
 export const seatName = (room, id) => room.seats.find((s) => s.id === id)?.name || id;
-export const logLine = (room, l) => (l.kind === 'say' || l.kind === 'chat' ? `${seatName(room, l.seat)}: "${l.text}"` : l.text);
+export const logLine = (room, l) => {
+  if (l.kind !== 'say' && l.kind !== 'chat') return l.text;
+  return `${seatName(room, l.seat)}: ${l.act ? `(${l.act}) ` : ''}${l.text ? `"${l.text}"` : ''}`.trim();
+};
 
 // ══════════ 본편에 넣을 글 ══════════
 // rooms: 색인(index.json)의 항목들. 출처가 이 채팅인 방만 넘어온다.
@@ -386,33 +389,59 @@ export function buildInjection(rooms, { storyTime = null, limit = 8 } = {}) {
 
 // ══════════ 모델 메시지 ══════════
 export const PROMPTS = {
-  seat: `You are {{name}}, sitting at a casual game table with people you know, playing {{game}}. This happens outside the main story but it is real: you are the same person (personality, speech style, relationships, what you know).
-Play the way this person would — competitive, careless, petty, generous, showing off — not like an optimal engine. React honestly to luck and to the others.
+  table: `You play the people sitting at a casual game table with {{me}} (the user), playing {{game}}. This happens outside the main story but it is real: each person is the same person as in their card (personality, speech style, relationships, what they know).
+Write the next short moment at the table as a sequence of beats, like a slow scene in a story. Each person acts and talks in their own way (competitive, careless, petty, generous, showing off, teasing, quiet), and they react to {{me}} AND to each other: banter, side remarks, rivalry, inside jokes. Not everyone must speak; choose who would naturally react, and let one remark set off another.
 Reply with ONLY one JSON object:
-{"choice": "<one option id from the list, or empty if no choice is asked>", "say": "<what you say out loud at the table, Korean, natural speech, 0-2 short sentences; empty if you'd stay quiet>", "mood": "<one Korean word>", "aside": "<private thought, Korean, one short sentence>"}
-Never speak for other people, never narrate the dice or invent results.`,
+{"choice": "<option id if a choice is asked, else empty>", "beats": [{"who": "<exact name>", "act": "<visible action or expression, Korean, short, optional>", "say": "<what they say out loud, Korean natural speech, 0-2 short sentences, optional>"}]}
+Rules: 1-{{max}} beats, in the order they happen. Only these people may appear in beats: {{names}}. Never write {{me}}'s words, actions or thoughts. Never narrate dice or invent game events; the engine decides those and they are already in the log.`,
   flow: `Summarize the older part of a game table log into 3-6 short Korean lines: how the game went, who led, notable moments, the mood and jokes between people. Keep names. Output only the lines, each starting with "- ".`,
   close: `A game session at a table has ended. From the table summary and log, write the memory that the people at the table will keep. Output ONLY JSON:
 {"line": "<one Korean line: when-ish, who, game, result, one memorable detail>", "result": "<Korean, who won / how it ended>", "scenes": ["<1-3 memorable moments, Korean, one sentence each>"], "feelings": [{"name": "<person>", "text": "<how they feel after the game, toward whom, Korean, one sentence>"}], "hooks": ["<0-2 things that may come up later: rematch promise, a bet, a teasing point>"]}
 Base everything on the log. Do not invent events.`,
 };
 const fill = (t, vars) => t.replace(/\{\{(\w+)\}\}/g, (_, k) => (vars[k] ?? ''));
-export function buildSeatMessages({ room, seat, card = '', rel = '', past = [], board = '', task, recent = 24, trackers = [] }) {
-  const sys = fill(PROMPTS.seat, { name: seat.name, game: GAMES[room.game]?.name || room.game });
-  const others = room.seats.filter((s) => s.id !== seat.id).map((s) => s.name).join(', ');
+// 테이블 장면: AI 자리 모두를 한 번에 굴린다. cast = [{ seat, card, past: [], trackers: [] }]
+export function buildTableMessages({ room, cast, me = '', meNote = '', rel = '', board = '', task, recent = 24, trackers = [], maxBeats = 5 }) {
+  const names = cast.map((c) => c.seat.name);
+  const sys = fill(PROMPTS.table, { me: me || '나', game: GAMES[room.game]?.name || room.game, names: names.join(', '), max: String(maxBeats) });
   const log = room.log.slice(-recent).map((l) => logLine(room, l)).filter(Boolean);
+  const NL = '\n';
+  const people = cast.map((c) => [
+    `## ${c.seat.name}`,
+    c.card || '',
+    c.past?.length ? `지난 놀이 기억: ${c.past.join(' / ')}` : '',
+    c.trackers?.length ? `혼자 아는 것: ${c.trackers.map((t) => `${t.name}: ${t.value}`).join(' / ')}` : '',
+  ].filter(Boolean).join(NL));
   const u = [
-    `[너] ${seat.name}${card ? `\n${card}` : ''}`,
-    `[같이 앉은 사람] ${others}${rel ? `\n관계: ${rel}` : ''}`,
+    `[테이블의 사람들 — 네가 굴릴 인물]${NL}${people.join(NL + NL)}`,
+    `[${me || '나'} — 사용자, 쓰지 않음]${meNote ? NL + meNote : ''}${rel ? `${NL}관계: ${rel}` : ''}`,
     room.story?.place ? `[장소] ${room.story.place}${room.story.startAt != null ? ` · 시작 ${fmtLabel(room.story.startAt)}` : ''}` : '',
-    past.length ? `[지난 놀이 기억]\n${past.map((p) => `- ${p}`).join('\n')}` : '',
-    room.flow.length ? `[앞부분 흐름]\n${room.flow.join('\n')}` : '',
-    log.length ? `[최근 기록]\n${log.join('\n')}` : '',
-    trackers.length ? `[트래커]\n${trackers.map((t) => `${t.name}: ${t.value}`).join('\n')}` : '',
-    board ? `[판]\n${board}` : '',
-    `[지금 할 일]\n${task}`,
-  ].filter(Boolean).join('\n\n');
+    room.flow.length ? `[앞부분 흐름]${NL}${room.flow.join(NL)}` : '',
+    log.length ? `[최근 기록]${NL}${log.join(NL)}` : '',
+    trackers.length ? `[트래커]${NL}${trackers.map((t) => `${t.name}: ${t.value}`).join(NL)}` : '',
+    board ? `[판]${NL}${board}` : '',
+    `[지금]${NL}${task}`,
+  ].filter(Boolean).join(NL + NL);
   return [{ role: 'system', content: sys }, { role: 'user', content: u }];
+}
+// 모델 답 → 장면 조각들 [{ seat, act, say }]. 이름은 AI 자리에만 맞춘다(사용자 자리는 버림).
+export function parseBeats(out, room) {
+  const ais = room.seats.filter((s) => !s.me);
+  const find = (n) => {
+    const x = str(n, 40).trim();
+    if (!x) return null;
+    return ais.find((s) => s.name === x) || ais.find((s) => x.includes(s.name) || s.name.includes(x)) || null;
+  };
+  const beats = [];
+  for (const b of (Array.isArray(out?.beats) ? out.beats : []).slice(0, 8)) {
+    const s = find(b?.who);
+    if (!s) continue;
+    const act = cut(str(b?.act, 300).replace(/^[*_(\s]+|[*_)\s]+$/g, ''), 140);
+    const say = cleanSay(b?.say);
+    if (act || say) beats.push({ seat: s.id, act, say });
+  }
+  if (!beats.length && out?.say && ais.length === 1) beats.push({ seat: ais[0].id, act: '', say: cleanSay(out.say) });
+  return beats;
 }
 export function buildFlowMessages(room, lines) {
   return [{ role: 'system', content: PROMPTS.flow }, { role: 'user', content: `${GAMES[room.game]?.name || room.game} — ${room.seats.map((s) => s.name).join(', ')}\n${room.flow.length ? `이미 정리된 흐름:\n${room.flow.join('\n')}\n\n` : ''}정리할 기록:\n${lines.join('\n')}` }];
@@ -425,7 +454,7 @@ export function buildCloseMessages(room, resultText) {
 export function parseLoose(text) {
   const t = String(text || '').replace(/```(?:json)?/gi, '').trim();
   const a = t.indexOf('{'), b = t.lastIndexOf('}');
-  if (a >= 0 && b > a) { try { const o = JSON.parse(t.slice(a, b + 1)); if (o && typeof o === 'object') return o; } catch {} }
+  if (a >= 0 && b > a) { try { const o = JSON.parse(t.slice(a, b + 1).replace(/,\s*([}\]])/g, '$1')); if (o && typeof o === 'object') return o; } catch {} }
   const out = {};
   for (const k of ['choice', 'say', 'mood', 'aside', 'line', 'result']) {
     const m = t.match(new RegExp(`"${k}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`));
@@ -488,10 +517,10 @@ const CSS = `
 .tw-seats{display:flex;flex-wrap:wrap;gap:6px;padding:8px}
 .tw-seat{flex:1 1 140px;border:2px solid transparent;border-radius:10px;padding:6px 8px;background:#20222a;position:relative}
 .tw-seat.turn{border-color:#f2b233}.tw-seat .nm{font-weight:600;display:flex;gap:6px;align-items:center}.tw-seat .dot{width:10px;height:10px;border-radius:50%}
-.tw-seat .bub{margin-top:4px;background:#2c2f39;border-radius:8px;padding:4px 7px;font-size:12.5px}.tw-seat .think{color:#f2b233;font-size:12px}
+.tw-seat .bub{margin-top:4px;background:#2c2f39;border-radius:8px;padding:4px 7px;font-size:12.5px}.tw-seat .bub i{color:#b9bfcc}.tw-next{font-size:15px;padding:9px}.tw-seat .think{color:#f2b233;font-size:12px}
 .tw-tabs{display:flex;gap:4px;padding:0 8px}.tw-tabs button{flex:1}
 .tw-log{flex:1;min-height:0;overflow:auto;padding:8px 10px;font-size:13px}
-.tw-log div{padding:2px 0}.tw-log .say{color:#fff}.tw-log .say b{color:#f2b233}.tw-log .game{color:#aab1bf}.tw-log .sys{color:#7c8494;font-style:italic}.tw-log .win{color:#f2b233;font-weight:700}.tw-log .chat b{color:#7fb3ff}
+.tw-log div{padding:3px 0}.tw-log .say{color:#fff}.tw-log .say b{color:#f2b233}.tw-log .say i{color:#b9bfcc}.tw-log .new{animation:twin .45s ease}@keyframes twin{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}.tw-log .typing{color:#7c8494}.tw-log .game{color:#aab1bf}.tw-log .sys{color:#7c8494;font-style:italic}.tw-log .win{color:#f2b233;font-weight:700}.tw-log .chat b{color:#7fb3ff}
 .tw-act{border-top:1px solid #2f3139;padding:8px;display:flex;flex-direction:column;gap:6px}
 .tw-opts{display:flex;flex-direction:column;gap:4px;max-height:150px;overflow:auto}.tw-opts button{text-align:left}
 .tw-in{display:flex;gap:6px}.tw-in input,.tw-in textarea,.tw-f input,.tw-f select,.tw-f textarea{flex:1;background:#121317;border:1px solid #3a3d47;color:#e9e9ee;border-radius:8px;padding:6px 8px;font:inherit}
@@ -526,7 +555,7 @@ export function setup(ctx) {
   });
 
   // ── 상태 ──
-  const S = { closing: null, chatId: '', st: null, roomId: '', room: null, view: 'lobby', tab: 'log', error: '', busy: false, all: false, peek: false, form: { game: 'yut', seats: [], pieces: 4, title: '' }, draft: '', trDraft: null, books: null, entries: null, bookId: '', conns: null, preview: '' };
+  const S = { closing: null, chatId: '', st: null, roomId: '', room: null, view: 'lobby', tab: 'log', error: '', busy: false, all: false, peek: false, form: { game: 'yut', seats: [], pieces: 4, title: '' }, draft: '', shown: new Set(), queue: [], fresh: '', shownRoom: '', trDraft: null, books: null, entries: null, bookId: '', conns: null, preview: '' };
   const activeChatId = () => { try { return ctx.getActiveChat?.()?.chatId || ''; } catch { return ''; } };
   const fail = (e) => { S.error = e?.message || String(e); S.busy = false; render(); drawer.render(); };
   async function refresh() {
@@ -537,17 +566,55 @@ export function setup(ctx) {
   }
   async function refreshRoom() {
     if (!S.roomId) return;
-    try { const r = await ask('room', { roomId: S.roomId }); S.room = r.room; } catch (e) { S.roomId = ''; S.room = null; S.view = 'lobby'; S.error = e.message; }
+    try { const r = await ask('room', { roomId: S.roomId }); setRoom(r.room); } catch (e) { S.roomId = ''; S.room = null; S.view = 'lobby'; S.error = e.message; }
   }
+  // ── 연출: 새 기록은 한 줄씩 시간을 두고 보여 준다 ──
+  // 처음 들어온 방은 지난 기록을 다 보인 채로 시작. 판 그림·말풍선은 「보인 기록」까지의 상태로 그린다.
+  function setRoom(room) {
+    if (!room) { S.room = null; return; }
+    if (S.shownRoom !== room.id) { S.shownRoom = room.id; S.shown = new Set(room.log.map((l) => l.id)); S.queue = []; clearTimeout(revT); }
+    for (const l of room.log) if (!S.shown.has(l.id) && !S.queue.includes(l.id)) S.queue.push(l.id);
+    S.room = room;
+    pump();
+  }
+  let revT = null;
+  const PACE = { slow: 1.7, normal: 1, fast: 0.45 };
+  const waitFor = (l, room) => {
+    const k = PACE[S.st?.settings?.pace] ?? 1;
+    const mine = room.seats.find((s) => s.id === l.seat)?.me;
+    if (l.kind === 'chat') return 0;
+    if (l.kind === 'say') return k * Math.min(3400, 900 + 32 * ((l.text || '').length + (l.act || '').length * 0.6));
+    if (l.kind === 'game' || l.kind === 'win') return k * (mine ? 250 : 1100);
+    return k * 350;
+  };
+  function pump() {
+    if (revT || !S.queue.length || !S.room) return;
+    const id = S.queue[0];
+    const l = S.room.log.find((x) => x.id === id);
+    if (!l) { S.queue.shift(); pump(); return; }
+    revT = setTimeout(() => { revT = null; S.queue.shift(); S.shown.add(id); S.fresh = id; render(); pump(); }, waitFor(l, S.room));
+    render();
+  }
+  const skipAll = () => { clearTimeout(revT); revT = null; for (const id of S.queue) S.shown.add(id); S.queue = []; render(); };
+  const visLog = (r) => r.log.filter((l) => S.shown.has(l.id));
+  const revealing = () => S.queue.length > 0;
+  // 보인 기록까지의 판 상태(마지막으로 보인 snap). 다 보였으면 지금 상태.
+  const viewState = (r) => {
+    const st = r.state;
+    if (!st || !revealing()) return st;
+    const v = visLog(r);
+    for (let i = v.length - 1; i >= 0; i--) if (v[i].snap) return { ...st, players: st.players.map((p, k) => ({ ...p, pos: v[i].snap.pos[k] || p.pos })), last: v[i].snap.last, results: (v[i].snap.results || []).map((n) => ({ n })), turn: v[i].snap.turn ?? st.turn };
+    return st;
+  };
   let rt = null;
   const refreshRoomSoon = () => { clearTimeout(rt); rt = setTimeout(async () => { await refreshRoom(); render(); }, 150); };
   const act = async (type, extra = {}, after) => {
     if (S.busy) return;
     S.busy = true; S.error = ''; render();
-    try { const r = await ask(type, extra, 180000); if (r.room) S.room = r.room; after?.(r); } catch (e) { S.error = e.message; }
+    try { const r = await ask(type, extra, 180000); if (r.room) setRoom(r.room); after?.(r); } catch (e) { S.error = e.message; }
     S.busy = false; render();
   };
-  const enter = async (id) => { S.roomId = id; S.view = 'room'; S.tab = 'log'; S.trDraft = null; S.room = null; await refreshRoom(); render(); };
+  const enter = async (id) => { skipAll(); S.shownRoom = ''; S.roomId = id; S.view = 'room'; S.tab = 'log'; S.trDraft = null; S.room = null; await refreshRoom(); render(); };
 
   // ══════════ 창 ══════════
   const root = el('div', { class: 'tw-root' });
@@ -681,7 +748,7 @@ export function setup(ctx) {
     if (!r) return el('div', { style: 'padding:12px', text: '불러오는 중…' });
     const size = Math.max(260, Math.min(460, (root.clientHeight || 620) - 130, narrow() ? window.innerWidth - 40 : 460));
     return el('div', { class: 'tw-game' }, [
-      el('div', { class: 'tw-left' }, [board(r, size), resultLine(r)]),
+      el('div', { class: 'tw-left' }, [board(r, size, viewState(r)), resultLine(r, viewState(r))]),
       el('div', { class: 'tw-right' }, [
         el('div', { class: 'tw-seats' }, r.seats.map((s) => seatCard(r, s))),
         el('div', { class: 'tw-tabs' }, [['log', '기록'], ['tracker', `트래커${r.trackers.length ? ` ${r.trackers.length}` : ''}`], ...(r.status === 'closed' ? [['memory', '기억']] : [])].map(([k, t]) => el('button', { class: `tw-btn ${S.tab === k ? 'on' : ''}`, text: t, onclick: () => { S.tab = k; render(); } }))),
@@ -691,38 +758,42 @@ export function setup(ctx) {
     ]);
   }
   function seatCard(r, s) {
-    const st = r.state;
+    const st = viewState(r);
     const pl = st?.players.find((p) => p.seat === s.id);
     const turn = st && r.status === 'open' && st.phase !== 'over' && st.players[st.turn]?.seat === s.id;
-    const say = r.says?.[s.id];
+    const v = visLog(r);
+    let say = null;
+    for (let i = v.length - 1; i >= Math.max(0, v.length - 12); i--) { if ((v[i].kind === 'say' || v[i].kind === 'chat') && v[i].seat === s.id) { say = v[i]; break; } }
+    const nextL = revealing() ? r.log.find((l) => l.id === S.queue[0]) : null;
+    const typing = nextL && nextL.kind === 'say' && nextL.seat === s.id;
     return el('div', { class: `tw-seat ${turn ? 'turn' : ''}` }, [
       el('div', { class: 'nm' }, [el('span', { class: 'dot', style: `background:${s.color}` }), s.name, s.me ? el('span', { class: 'm', text: '(나)' }) : null]),
       pl ? el('div', { class: 'm', text: `대기 ${pl.pos.filter((x) => x === 'home').length} · 남 ${pl.pos.filter((x) => x === 'done').length}/${st.pieces}` }) : null,
-      r.thinking === s.id ? el('div', { class: 'think', text: '생각 중…' }) : say ? el('div', { class: 'bub', text: `${say.text}${say.mood ? ` (${say.mood})` : ''}` }) : null,
+      typing ? el('div', { class: 'think', text: '…' }) : (r.thinking === s.id || (r.thinking === 'table' && !s.me)) && !revealing() ? el('div', { class: 'think', text: r.thinking === s.id ? '고민 중…' : '…' }) : say ? el('div', { class: 'bub' }, [say.act ? el('i', { text: `${say.act} ` }) : null, say.text || '']) : null,
     ]);
   }
   function logView(r) {
     const box = el('div', { class: 'tw-log' }, [
       r.flow.length ? el('div', { class: 'sys', text: `앞부분 흐름: ${r.flow.join(' ')}` }) : null,
-      ...r.log.map((l) => {
+      ...visLog(r).map((l) => {
         const who = r.seats.find((s) => s.id === l.seat);
-        if (l.kind === 'say' || l.kind === 'chat') return el('div', { class: l.kind }, [el('b', { text: `${who?.name || ''}: ` }), l.text]);
-        return el('div', { class: l.kind, text: l.text });
+        const cls = `${l.kind}${l.id === S.fresh ? ' new' : ''}`;
+        if (l.kind === 'say' || l.kind === 'chat') return el('div', { class: cls }, [el('b', { text: `${who?.name || ''} ` }), l.act ? el('i', { text: `${l.act} ` }) : null, l.text ? `“${l.text}”` : null]);
+        return el('div', { class: cls, text: l.text });
       }),
+      revealing() ? el('div', { class: 'typing', text: '…' }) : null,
     ]);
     setTimeout(() => { box.scrollTop = box.scrollHeight; }, 0);
     return box;
   }
-  function resultLine(r) {
-    const st = r.state;
+  function resultLine(r, st = r.state) {
     if (!st) return null;
     return el('div', { class: 'tw-res' }, [
       st.results.length ? el('span', {}, ['남은 결과: ', ...st.results.map((x) => el('span', { class: 'tw-chip', text: x.n }))]) : null,
       r.status === 'closed' ? el('span', { text: r.result }) : st.phase === 'over' ? el('span', { text: '판이 끝났어요 — 「마무리」로 방을 닫으면 기억이 남아요.' }) : null,
     ]);
   }
-  function board(r, size) {
-    const st = r.state;
+  function board(r, size, st = r.state) {
     const svg = sv('svg', { viewBox: '0 0 100 100', width: size, height: size, class: 'tw-board' });
     const ln = (a, b) => sv('line', { x1: YUT_POS[a][0], y1: YUT_POS[a][1], x2: YUT_POS[b][0], y2: YUT_POS[b][1], stroke: '#8a6a3a', 'stroke-width': 0.6 });
     svg.append(sv('rect', { x: 10, y: 10, width: 80, height: 80, fill: 'none', stroke: '#8a6a3a', 'stroke-width': 0.6 }), ln('o5', 'o15'), ln('o10', 'o0'));
@@ -755,15 +826,15 @@ export function setup(ctx) {
     const box = el('div', { class: 'tw-act' });
     if (r.status === 'open' && st) {
       const cur = r.seats.find((s) => s.id === st.players[st.turn]?.seat);
-      if (st.phase === 'over') box.append(el('div', { class: 'tw-res', text: '판 끝!' }));
+      const busyAI = r.running || !!r.thinking;
+      if (revealing()) box.append(el('div', { class: 'tw-row' }, [el('span', { class: 'tw-res', style: 'flex:1', text: '…' }), el('button', { class: 'tw-btn', text: '⏩ 빨리 보기', onclick: skipAll })]));
+      else if (st.phase === 'over') box.append(el('div', { class: 'tw-res', text: '판 끝!' }));
       else if (r.myTurn && st.phase === 'throw') box.append(el('button', { class: 'tw-btn pri', style: 'font-size:16px;padding:8px', text: S.busy ? '…' : '🎲 윷 던지기', disabled: S.busy, onclick: () => act('throw', { roomId: r.id }) }));
       else if (r.myTurn && st.phase === 'move') box.append(el('div', { class: 'tw-opts' }, r.options.map((o) => el('button', { class: 'tw-btn', text: o.label, disabled: S.busy, onclick: () => act('move', { roomId: r.id, optId: o.id }) }))));
-      else box.append(el('div', { class: 'tw-row' }, [
-        el('span', { class: 'tw-res', text: r.thinking ? `${r.seats.find((s) => s.id === r.thinking)?.name || ''} 생각 중…` : `${cur?.name || ''} 차례` }),
-        !r.running ? el('button', { class: 'tw-btn', text: '계속 진행', onclick: () => act('nudge', { roomId: r.id }) }) : null,
-      ]));
+      else if (busyAI) box.append(el('div', { class: 'tw-res', text: r.thinking === 'table' ? '다들 반응하는 중…' : r.thinking ? `${r.seats.find((s) => s.id === r.thinking)?.name || ''}이(가) 고민 중…` : `${cur?.name || ''} 차례 진행 중…` }));
+      else box.append(el('button', { class: 'tw-btn pri tw-next', text: `다음 ▶ ${cur?.name || ''} 차례`, disabled: S.busy, onclick: () => act('nudge', { roomId: r.id }) }));
       box.append(el('div', { class: 'tw-in' }, [
-        el('input', { 'data-k': 'chat', placeholder: '테이블에 한마디 (이름을 부르거나 물으면 바로 대답)', value: S.draft, oninput: (e) => { S.draft = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) sendChat(r); } }),
+        el('input', { 'data-k': 'chat', placeholder: '테이블에 한마디 — 다들 받아쳐요 (판은 안 움직임)', value: S.draft, oninput: (e) => { S.draft = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) sendChat(r); } }),
         el('button', { class: 'tw-btn', text: '말하기', disabled: S.busy, onclick: () => sendChat(r) }),
         el('button', { class: 'tw-btn', text: '마무리', title: '방을 닫고 기억을 남겨요', onclick: () => { S.closing = String(Math.max(10, (st.turns || 0) * (S.st?.settings?.minutesPerTurn ?? 1))); render(); } }),
       ]));
@@ -854,8 +925,9 @@ export function setup(ctx) {
           !S.conns ? el('button', { class: 'tw-btn', text: '연결 목록 불러오기', onclick: async () => { try { S.conns = (await ask('connections')).connections; drawer.render(); } catch (e) { fail(e); } } }) : null,
           S.conns ? sel('connectionId', '캐릭터 AI 연결(짧은 응답 — 싸고 빠른 것 추천)') : el('div', { class: 'm', text: `캐릭터 AI 연결: ${s.connectionId || '본편과 같음'}` }),
           S.conns ? sel('summaryConnectionId', '정리용 연결(흐름 묶기·마무리 — 비우면 위와 같음)') : null,
-          pick('chatter', '수다', [['normal', '보통 — 잡기·모·승리 때도 한마디'], ['low', '적게 — 고를 때만'], ['off', '끔 — 말없이 둠']]),
-          pick('autoRun', 'AI 차례', [['toMe', '내 차례까지 자동'], ['step', '한 사람씩(계속 진행 버튼)']]),
+          pick('chatter', '반응', [['normal', '보통 — 차례마다 테이블이 반응'], ['low', '적게 — 고를 때·승리 때만'], ['off', '끔 — 말없이 둠(모델 안 부름)']]),
+          pick('autoRun', 'AI 차례', [['step', '한 사람씩 — 「다음」 버튼으로 넘김'], ['toMe', '내 차례까지 이어서']]),
+          pick('pace', '연출 속도', [['slow', '느리게'], ['normal', '보통'], ['fast', '빠르게']]),
           num('minutesPerTurn', '한 차례에 흐르는 이야기 시간(분)', 0, 10),
           num('flowAt', '흐름으로 묶는 기준(정리 안 된 기록 수)', 30, 400),
           num('recent', 'AI가 보는 최근 기록 수', 8, 80),
@@ -883,7 +955,7 @@ export function setup(ctx) {
   refresh();
 
   return () => {
-    clearTimeout(rt);
+    clearTimeout(rt); clearTimeout(revT);
     offBack?.(); offAction?.(); for (const o of offs) { try { o?.(); } catch {} }
     try { action?.destroy?.(); } catch {}
     try { tab.destroy?.(); } catch {}

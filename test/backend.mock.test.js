@@ -20,8 +20,9 @@ function fakeHost() {
     if (sys.startsWith('A game session')) return '{"line":"태오·하윤과 윷놀이 — 접전","result":"태오 승","scenes":["태오가 모를 두 번"],"feelings":[{"name":"하윤","text":"조금 분함"}],"hooks":["재대결 약속"]}';
     if (sys.startsWith('Summarize')) return '- 초반은 태오가 앞섬\n- 하윤이 따라붙음';
     const ids = [...u.matchAll(/^(\d+:\S+) = /gm)].map((m) => m[1]);
-    if (ids.length) return calls.length % 3 === 0 ? '음... 이걸로' : JSON.stringify({ choice: ids[ids.length - 1], say: '간다!', mood: '신남', aside: '이기고 싶다' });
-    return JSON.stringify({ choice: '', say: '아 진짜?', mood: '놀람' });
+    const who = (u.match(/\[지금\]\n(\S+)의 차례/) || [])[1] || '태오';
+    if (ids.length) return calls.length % 3 === 0 ? '음... 이걸로' : JSON.stringify({ choice: ids[ids.length - 1], beats: [{ who, act: '윷가락을 만지작거린다', say: '간다!' }, { who: '신우', say: '사용자 대사는 버려야 함' }] });
+    return JSON.stringify({ beats: [{ who: '태오', act: '코로 웃는다', say: '아 진짜?' }, { who: '하윤', say: '태오 오빠 또 시작이다' }, { who: '태오', say: '뭐가 또야' }] });
   };
   const api = {
     log: { info() {}, warn() {}, error() {} },
@@ -61,10 +62,12 @@ function fakeHost() {
   };
   return { api, h, ask, calls, entries, files };
 }
-const waitIdle = async (ask, roomId) => {
-  for (let i = 0; i < 400; i++) {
+// 「한 사람씩」: AI 차례 하나가 끝나면 멈춘다 → 다음(nudge)
+const waitIdle = async (ask, roomId, counter = {}) => {
+  for (let i = 0; i < 2000; i++) {
     const { room } = await ask('room', { roomId });
     if (!room.running && (room.myTurn || room.state.phase === 'over')) return room;
+    if (!room.running && !room.thinking) { counter.nudges = (counter.nudges || 0) + 1; await ask('nudge', { roomId }); }
     await new Promise((r) => setTimeout(r, 5));
   }
   throw new Error('AI 차례가 끝나지 않음');
@@ -85,19 +88,27 @@ test('방 열기 → 한 판 끝까지 → 마무리 → 본편 주입 → 기�
   let out = await f.h.intercept([{ role: 'user', content: 'hi' }], { chatId: 'chat1', userId: 'u1' });
   assert.ok(out.at(-1).content.includes('진행 중: 윷놀이'));
   // 끝까지
-  let r = await waitIdle(f.ask, room.id);
+  const cnt = {};
+  let r = await waitIdle(f.ask, room.id, cnt);
   for (let i = 0; i < 300 && r.state.phase !== 'over'; i++) {
     if (r.state.phase === 'throw') await f.ask('throw', { roomId: room.id });
     else await f.ask('move', { roomId: room.id, optId: r.options[0].id });
-    r = await waitIdle(f.ask, room.id);
+    r = await waitIdle(f.ask, room.id, cnt);
   }
   assert.equal(r.state.phase, 'over');
-  assert.ok(r.log.some((l) => l.kind === 'say' && l.text === '간다!'), 'AI가 고르며 한마디');
-  // 잡담: 이름을 부르면 바로 대답
+  assert.ok(cnt.nudges > 0, '한 사람씩 멈추고 「다음」으로 넘어감');
+  assert.ok(r.log.some((l) => l.kind === 'say' && l.text === '간다!' && l.act === '윷가락을 만지작거린다'), 'AI가 고르며 행동·한마디');
+  assert.ok(!r.log.some((l) => (l.text || '').includes('사용자 대사')), '사용자 자리 대사는 버림');
+  assert.ok(r.log.some((l) => l.kind === 'game' && l.snap?.pos), '판 기록에 그때 상태');
+  // 잡담: 테이블 전체가 한 장면으로(서로 주고받음), 모델 1회
   const before = f.calls.length;
   const c = await f.ask('chat', { roomId: room.id, text: '태오 너 왜 이렇게 잘해' });
-  assert.ok(f.calls.length > before);
-  assert.ok(c.room.log.some((l) => l.kind === 'chat'));
+  assert.equal(f.calls.length, before + 1);
+  const tail = c.room.log.slice(-4);
+  assert.equal(tail[0].kind, 'chat');
+  assert.deepEqual(tail.slice(1).map((l) => l.text), ['아 진짜?', '태오 오빠 또 시작이다', '뭐가 또야']);
+  assert.ok(f.calls.at(-1).messages[1].content.includes('태오은(는) 불렸으니 꼭 대답한다'));
+  assert.ok(f.calls.at(-1).messages[1].content.includes('## 하윤'));
   // 마무리
   const cl = await f.ask('close', { roomId: room.id, minutes: 40 });
   assert.equal(cl.room.status, 'closed');
