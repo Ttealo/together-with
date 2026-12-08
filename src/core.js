@@ -400,7 +400,7 @@ export const GAMES = {
 };
 export const MEMORY_MODES = ['summary', 'line', 'off'];
 export function cleanSeat(s = {}, i = 0) {
-  return { id: str(s.id, 40) || `s${i}`, name: str(s.name, 40).trim() || `자리${i + 1}`, characterId: str(s.characterId, 80), me: !!s.me, color: str(s.color, 20) || SEAT_COLORS[i % SEAT_COLORS.length] };
+  return { id: str(s.id, 40) || `s${i}`, name: str(s.name, 40).trim() || `자리${i + 1}`, characterId: str(s.characterId, 80), personaId: str(s.personaId, 80), me: !!s.me, color: str(s.color, 20) || SEAT_COLORS[i % SEAT_COLORS.length] };
 }
 export function cleanMemory(m = {}) {
   const arr = (x, n, len) => (Array.isArray(x) ? x : []).map((v) => str(typeof v === 'string' ? v : v?.text ?? '', len).trim()).filter(Boolean).slice(0, n);

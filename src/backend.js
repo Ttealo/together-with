@@ -370,7 +370,7 @@ ${opts.map((o) => `${o.id} = ${optionLabel(o, names)}`).join('\n')}`,
         try { chat = await api.chats.get(chatId, user); } catch {}
         if (chat) { candidates = await candidatesOf(chat, user); persona = await personaFor(chat, user); }
       }
-      return { settings, rooms: idx, chatId: chat ? chatId : '', chatName: chat?.name || '', candidates, personaName: persona?.name || '나', games: GAMES };
+      return { settings, rooms: idx, chatId: chat ? chatId : '', chatName: chat?.name || '', candidates, personaName: persona?.name || '나', personaId: persona?.id || '', games: GAMES };
     },
     async room({ roomId }, user) {
       const room = await loadRoom(roomId, user);
@@ -388,7 +388,7 @@ ${opts.map((o) => `${o.id} = ${optionLabel(o, names)}`).join('\n')}`,
       const g = GAMES[game];
       if (picked.length + 1 < g.min) throw new Error(`${g.name}은(는) 최소 ${g.min}명이에요. 같이 할 사람을 골라 주세요.`);
       if (picked.length + 1 > g.max) throw new Error(`${g.name}은(는) 최대 ${g.max}명이에요.`);
-      const seatList = [cleanSeat({ id: 'me', name: persona?.name || '나', me: true, color: SEAT_COLORS[0] }, 0), ...picked.map((c, i) => cleanSeat({ id: `s${i + 1}`, name: c.name, characterId: c.characterId, color: SEAT_COLORS[(i + 1) % SEAT_COLORS.length] }, i + 1))];
+      const seatList = [cleanSeat({ id: 'me', name: persona?.name || '나', personaId: persona?.id || '', me: true, color: SEAT_COLORS[0] }, 0), ...picked.map((c, i) => cleanSeat({ id: `s${i + 1}`, name: c.name, characterId: c.characterId, color: SEAT_COLORS[(i + 1) % SEAT_COLORS.length] }, i + 1))];
       // 앉는 순서: 무작위(누가 먼저 던질지)
       const order = seatList.slice().sort(() => secureRand() - 0.5);
       const now = storyNow(await chatMessages(chatId));

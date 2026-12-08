@@ -1,5 +1,5 @@
 <!doctype html>
-<meta charset="utf-8">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>투게더 미리보기</title>
 <!-- 실제 Lumiverse 없이 화면만 보는 용도. 이 폴더에서 python -m http.server 5179 → http://localhost:5179/test/preview.html -->
 <body style="margin:0;height:100vh;background:#3a3f4b;font-family:system-ui">
@@ -48,6 +48,7 @@ const ctx = {
   events: { on: () => () => {} },
   ui: {
     createFloatWidget: (o) => { const r = document.createElement('div'); r.style.cssText = 'position:fixed;left:10px;top:10px'; document.body.append(r); let v = false; return { root: r, setVisible: (x) => { v = x; r.style.display = x ? '' : 'none'; }, isVisible: () => v, destroy() {} }; },
+    mountApp: () => { const r = document.createElement('div'); document.body.append(r); return { root: r, setVisible: (x) => { r.style.display = x ? '' : 'none'; }, destroy() { r.remove(); } }; },
     registerDrawerTab: () => { const r = document.createElement('div'); r.style.cssText = 'position:fixed;right:0;top:0;width:300px;height:100vh;overflow:auto'; r.id = 'drawer'; document.body.append(r); return { root: r, onActivate: () => () => {}, destroy() {} }; },
     registerInputBarAction: () => ({ onClick: (h) => { action = h; return () => {}; }, destroy() {} }),
     showConfirm: async () => ({ confirmed: true }),

@@ -1,7 +1,7 @@
 import { YUT_POS, nodeName, fmtLabel, fmtHM, fmtSpan, GAMES, yutPath, GRADE_LABEL } from './core.js';
 
 // 투게더 화면. 2026-12-08 Claude.
-// 창: 넓은 화면은 떠 있는 창(createFloatWidget), 좁은 화면은 앱 화면 전체(mountApp), 안 되면 오른쪽 붙이기(dock).
+// 창: 이세계 편지처럼 앱 화면 전체(mountApp app-overlay, Esc로 닫기). 안 되면 떠 있는 창 → 오른쪽 붙이기(dock).
 // 열기: 입력창 부가 버튼 「투게더」 / 서랍 탭 「투게더」(설정·지난 방 기억·본편에 넣는 글 보기).
 
 function el(tag, props = {}, children = []) {
@@ -30,59 +30,120 @@ const MODE_LABEL = { summary: '요약', line: '한 줄', off: '끄기' };
 const SCOPE_LABEL = { all: '모두', seat: '한 자리', hidden: '숨김' };
 
 const CSS = `
-.tw-root{width:100%;height:100%;display:flex;flex-direction:column;background:#17181c;color:#e9e9ee;font:14px/1.45 system-ui,-apple-system,'Segoe UI','Malgun Gothic',sans-serif;border-radius:14px;overflow:hidden}
+.tw-root{--tw-bg:var(--lumiverse-bg,#15161a);--tw-el:var(--lumiverse-bg-elevated,#1e2026);--tw-fill:var(--lumiverse-fill,#262931);--tw-sub:var(--lumiverse-fill-subtle,rgba(127,127,140,.14));--tw-bd:var(--lumiverse-border,rgba(127,127,140,.28));--tw-tx:var(--lumiverse-text,#e9e9ee);--tw-mu:var(--lumiverse-text-muted,#9aa0ac);--tw-pri:var(--lumiverse-primary,#e8554e);--tw-danger:var(--lumiverse-danger,#e5484d);--tw-gold:#f2b233;
+width:100%;height:100%;display:flex;flex-direction:column;background:var(--tw-bg);color:var(--tw-tx);font:14px/1.5 system-ui,-apple-system,'Segoe UI','Malgun Gothic',sans-serif;overflow:hidden}
 .tw-root *{box-sizing:border-box}
-.tw-bar{display:flex;align-items:center;gap:8px;padding:9px 12px;background:#22242b;border-bottom:1px solid #2f3139;cursor:move;user-select:none}
-.tw-bar b{font-size:15px}.tw-bar .sp{flex:1}.tw-bar small{color:#9aa0ac}
-.tw-btn{border:1px solid #3a3d47;background:#2a2d36;color:#e9e9ee;border-radius:8px;padding:5px 10px;cursor:pointer;font:inherit;font-size:13px}
-.tw-btn:hover{background:#343844}.tw-btn.pri{background:#e8554e;border-color:#e8554e;color:#fff}.tw-btn.pri:hover{background:#f06a63}
-.tw-btn.on{background:#3b82f6;border-color:#3b82f6;color:#fff}.tw-btn:disabled{opacity:.45;cursor:default}
-.tw-body{flex:1;min-height:0;overflow:auto;padding:12px}
-.tw-err{background:#5a1f1f;color:#ffd6d6;padding:6px 10px;border-radius:8px;margin:0 0 8px}
-.tw-h{font-size:12px;color:#9aa0ac;margin:12px 0 6px;letter-spacing:.02em}
-.tw-card{background:#20222a;border:1px solid #2f3139;border-radius:10px;padding:10px;margin:0 0 8px}
-.tw-card .t{font-weight:600}.tw-card .m{color:#9aa0ac;font-size:12px}
+.tw-page{position:fixed;inset:0;z-index:40;display:flex}
+.tw-float{border-radius:16px;box-shadow:0 20px 60px -20px rgba(0,0,0,.6)}
+.tw-bar{flex:0 0 auto;display:flex;align-items:center;gap:12px;padding:10px 16px;background:color-mix(in srgb,var(--tw-el) 85%,transparent);border-bottom:1px solid var(--tw-bd);user-select:none}
+.tw-bar .ttl{display:flex;flex-direction:column;line-height:1.25;min-width:0}
+.tw-bar .ttl b{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tw-bar .ttl small{color:var(--tw-mu);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tw-bar .sp{flex:1}.tw-bar .tw-btn{flex:0 0 auto;white-space:nowrap}.tw-bar .ttl{flex:1 1 auto}
+.tw-logo{display:grid;place-items:center;width:34px;height:34px;border-radius:10px;background:var(--tw-sub);color:var(--tw-pri)}
+.tw-x{flex:0 0 auto;width:34px;height:34px;border-radius:50%;border:1px solid var(--tw-bd);background:var(--tw-el);color:var(--tw-tx);font-size:15px;line-height:1;cursor:pointer}
+.tw-x:hover{background:var(--tw-sub)}
+.tw-btn{border:1px solid var(--tw-bd);background:var(--tw-el);color:var(--tw-tx);border-radius:10px;padding:6px 12px;cursor:pointer;font:inherit;font-size:13px;transition:background .15s,border-color .15s,filter .15s}
+.tw-btn:hover{background:var(--tw-sub)}
+.tw-btn.pri,.tw-btn.on{background:var(--tw-pri);border-color:var(--tw-pri);color:#fff}
+.tw-btn.pri:hover,.tw-btn.on:hover{filter:brightness(1.08);background:var(--tw-pri)}
+.tw-btn.ghost{background:transparent;border-color:transparent}.tw-btn.ghost:hover{background:var(--tw-sub)}
+.tw-btn:disabled{opacity:.45;cursor:default}
+.tw-body{flex:1;min-height:0;overflow:auto;padding:16px}
+.tw-wrap{max-width:820px;margin:0 auto}
+.tw-err{background:color-mix(in srgb,var(--tw-danger) 18%,transparent);color:var(--tw-tx);border:1px solid color-mix(in srgb,var(--tw-danger) 45%,transparent);padding:7px 12px;border-radius:10px;margin:0 0 10px}
+.tw-h{font-size:12px;color:var(--tw-mu);margin:18px 0 8px;letter-spacing:.02em;font-weight:600}
+.tw-root .m{color:var(--tw-mu);font-size:12px}
+.tw-card{background:var(--tw-el);border:1px solid var(--tw-bd);border-radius:14px;padding:12px 14px;margin:0 0 10px}
+.tw-card .t{font-weight:650}
 .tw-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-.tw-seg{display:inline-flex;border:1px solid #3a3d47;border-radius:8px;overflow:hidden}.tw-seg button{border:0;background:#2a2d36;color:#cfd2da;padding:3px 9px;cursor:pointer;font:inherit;font-size:12px}.tw-seg button.on{background:#3b82f6;color:#fff}
+.tw-seg{display:inline-flex;border:1px solid var(--tw-bd);border-radius:10px;overflow:hidden}
+.tw-seg button{border:0;background:var(--tw-el);color:var(--tw-mu);padding:4px 10px;cursor:pointer;font:inherit;font-size:12px}
+.tw-seg button.on{background:var(--tw-pri);color:#fff}
+.tw-in{display:flex;gap:6px;align-items:center}
+.tw-in input,.tw-in textarea,.tw-f input,.tw-f select,.tw-f textarea,.tw-tr input,.tw-tr select,.tw-tr textarea,.tw-root select{background:var(--tw-bg);border:1px solid var(--tw-bd);color:var(--tw-tx);border-radius:8px;padding:6px 8px;font:inherit}
+.tw-in input,.tw-in textarea,.tw-f input,.tw-f select,.tw-f textarea{flex:1}
+.tw-f{display:flex;flex-direction:column;gap:4px;margin:0 0 10px}.tw-f label{font-size:12px;color:var(--tw-mu)}
+.tw-res{font-size:13px;color:var(--tw-mu)}
+.tw-chip{display:inline-block;background:var(--tw-sub);border-radius:6px;padding:1px 7px;margin:0 3px 0 0;font-weight:600}
+.tw-tr{border:1px solid var(--tw-bd);border-radius:10px;padding:8px;margin:0 0 8px;background:var(--tw-bg)}.tw-tr textarea{width:100%;min-height:54px;margin-top:6px}
+/* 방 */
 .tw-game{display:flex;height:100%;min-height:0}
-.tw-left{flex:0 0 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:10px;gap:8px}
-.tw-board{background:#e9d7b0;border-radius:12px;box-shadow:inset 0 0 0 3px #b8925a}
-.tw-right{flex:1;min-width:260px;display:flex;flex-direction:column;border-left:1px solid #2f3139;min-height:0}
-.tw-seats{display:flex;flex-wrap:wrap;gap:6px;padding:8px}
-.tw-seat{flex:1 1 140px;border:2px solid transparent;border-radius:10px;padding:6px 8px;background:#20222a;position:relative}
-.tw-seat.turn{border-color:#f2b233}.tw-seat .nm{font-weight:600;display:flex;gap:6px;align-items:center}.tw-seat .dot{width:10px;height:10px;border-radius:50%}
-.tw-seat .bub{margin-top:4px;background:#2c2f39;border-radius:8px;padding:4px 7px;font-size:12.5px}.tw-seat .bub i{color:#b9bfcc}.tw-next{font-size:15px;padding:9px}.tw-seat .think{color:#f2b233;font-size:12px}
-.tw-tabs{display:flex;gap:4px;padding:0 8px}.tw-tabs button{flex:1}
-.tw-log{flex:1;min-height:0;overflow:auto;padding:8px 10px;font-size:13px}
-.tw-log div{padding:3px 0}.tw-log .say{color:#fff}.tw-log .say b{color:#f2b233}.tw-log .say i{color:#b9bfcc}.tw-log .new{animation:twin .45s ease}@keyframes twin{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}.tw-log .typing{color:#7c8494}.tw-log .game{color:#aab1bf}.tw-log .sys{color:#7c8494;font-style:italic}.tw-log .win{color:#f2b233;font-weight:700}.tw-log .chat b{color:#7fb3ff}
-.tw-act{border-top:1px solid #2f3139;padding:8px;display:flex;flex-direction:column;gap:6px}
-.tw-opts{display:flex;flex-direction:column;gap:4px;max-height:150px;overflow:auto}.tw-opts button{text-align:left}
-.tw-in{display:flex;gap:6px}.tw-in input,.tw-in textarea,.tw-f input,.tw-f select,.tw-f textarea{flex:1;background:#121317;border:1px solid #3a3d47;color:#e9e9ee;border-radius:8px;padding:6px 8px;font:inherit}
-.tw-f{display:flex;flex-direction:column;gap:4px;margin:0 0 8px}.tw-f label{font-size:12px;color:#9aa0ac}
-.tw-res{font-size:13px;color:#cfd2da}.tw-chip{display:inline-block;background:#3b3f4b;border-radius:6px;padding:1px 7px;margin:0 3px 0 0}
-.tw-big{font-size:30px;font-weight:800;fill:#7a2e14}
-.tw-tr{border:1px solid #2f3139;border-radius:8px;padding:6px;margin:0 0 6px}.tw-tr textarea{width:100%;min-height:54px}
-.tw-left{justify-content:flex-start}.tw-boardbox{position:relative}
-.tw-evline{min-height:22px;font-size:13px;color:#cfd2da;text-align:center;max-width:460px}
-.tw-left .tw-act{border-top:0;width:100%;max-width:460px;padding:0}
-.tw-banner{position:absolute;left:8%;right:8%;top:40%;text-align:center;background:rgba(23,24,28,.88);color:#fff;font-size:22px;font-weight:800;padding:12px;border-radius:12px;border:2px solid #f2b233;animation:twin .35s ease}
-.tw-banner.win{top:34%;font-size:28px;color:#f2b233}
-.tw-sticks{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:rgba(23,24,28,.86);border-radius:14px;padding:12px 16px;text-align:center}
+.tw-stage{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:14px;padding:18px 16px 16px;overflow:auto;background:radial-gradient(ellipse 70% 55% at 50% 45%,color-mix(in srgb,#d9b77c 13%,transparent),transparent)}
+.tw-players{display:flex;flex-wrap:wrap;justify-content:center;gap:10px 14px;width:100%;position:relative;z-index:3}
+.tw-pl{--c:#888;position:relative;display:flex;align-items:center;gap:10px;padding:6px 14px 6px 6px;background:var(--tw-el);border:1px solid var(--tw-bd);border-radius:999px;min-width:150px;transition:box-shadow .3s,border-color .3s,transform .3s}
+.tw-pl.turn{border-color:var(--c);box-shadow:0 0 0 2px var(--c),0 8px 22px -8px var(--c);transform:translateY(-2px)}
+.tw-pl .info{display:flex;flex-direction:column;gap:4px;min-width:0}
+.tw-pl .nm{font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:6px;white-space:nowrap}
+.tw-pl .tag{font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:999px;background:var(--c);color:#fff;letter-spacing:.02em}
+.tw-pl .me{font-size:11px;color:var(--tw-mu);font-weight:500}
+.tw-pcs{display:flex;gap:4px;align-items:center}
+.tw-pc{width:10px;height:10px;border-radius:50%;border:2px solid var(--c);opacity:.8}
+.tw-pc.on{background:var(--c);opacity:1}
+.tw-pc.done{background:var(--c);opacity:.3;border-color:transparent}
+.tw-av{--c:#888;--s:40px;flex:0 0 auto;position:relative;width:var(--s);height:var(--s);border-radius:50%;overflow:hidden;display:grid;place-items:center;background:var(--c);color:#fff;font-weight:800;font-size:calc(var(--s) * .42);line-height:1;box-shadow:0 0 0 2px var(--tw-el),0 0 0 3.5px var(--c)}
+.tw-av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.tw-callout{position:absolute;left:50%;top:calc(100% + 10px);transform:translateX(-50%);width:max-content;max-width:250px;background:var(--tw-el);color:var(--tw-tx);border:1px solid var(--tw-bd);border-radius:14px;padding:7px 12px;font-size:13px;line-height:1.45;box-shadow:0 10px 28px -10px rgba(0,0,0,.55);pointer-events:none;animation:twcall 9s linear forwards}
+.tw-callout::before{content:'';position:absolute;left:50%;top:-6px;width:10px;height:10px;background:inherit;border-left:1px solid var(--tw-bd);border-top:1px solid var(--tw-bd);transform:translateX(-50%) rotate(45deg)}
+.tw-callout .tx{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;word-break:break-word}
+.tw-callout.wait{animation:none;padding:9px 14px}
+@keyframes twcall{0%{opacity:0;transform:translate(-50%,4px)}3%{opacity:1;transform:translate(-50%,0)}85%{opacity:1}100%{opacity:0;transform:translate(-50%,0)}}
+.tw-boardbox{position:relative;flex:0 0 auto}
+.tw-board{display:block;background:#ead8b1;border-radius:20px;box-shadow:inset 0 0 0 3px #b8925a,0 24px 50px -24px rgba(0,0,0,.65)}
+.tw-evline{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;justify-content:center;min-height:30px;padding:5px 14px;border-radius:999px;background:var(--tw-el);border:1px solid var(--tw-bd);font-size:13px;max-width:min(560px,100%);text-align:center}
+.tw-evline:empty,.tw-evline.none{visibility:hidden}
+.tw-stage .tw-act{width:100%;max-width:520px;display:flex;flex-direction:column;align-items:stretch;gap:8px}
+.tw-next{font-size:15px;font-weight:700;padding:11px 18px;border-radius:999px}
+.tw-opts{display:flex;flex-direction:column;gap:5px;max-height:170px;overflow:auto}.tw-opts button{text-align:left}
+.tw-wait{display:flex;gap:8px;align-items:center;justify-content:center;color:var(--tw-mu);font-size:13px;padding:8px}
+.tw-banner{position:absolute;left:10%;right:10%;top:41%;text-align:center;background:rgba(20,21,26,.9);color:#fff;font-size:22px;font-weight:800;padding:12px;border-radius:16px;border:2px solid #f2b233;box-shadow:0 14px 40px -12px rgba(0,0,0,.7);animation:twbn .4s cubic-bezier(.2,1.4,.4,1)}
+.tw-banner.win{top:35%;font-size:28px;color:#f2b233}
+@keyframes twbn{from{opacity:0;transform:scale(.85)}to{opacity:1;transform:none}}
+.tw-sticks{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:rgba(20,21,26,.88);border-radius:18px;padding:14px 18px;text-align:center;box-shadow:0 14px 40px -12px rgba(0,0,0,.7)}
 .tw-sticks .row{display:flex;gap:9px;justify-content:center}
 .tw-sticks .st{width:14px;height:70px;border-radius:7px;background:#d9b77c;border:2px solid #8a6a3a;display:inline-block}
 .tw-sticks.roll .st{animation:twroll .32s linear infinite}
 .tw-sticks .st.flat{background:#f6ead0}.tw-sticks .st.round{background:#9b6b32}.tw-sticks .st.back{background:#f6ead0;box-shadow:inset 0 0 0 3px #e8554e}
 .tw-sticks .res{margin-top:8px;color:#fff}.tw-sticks .res b{font-size:30px;display:block}.tw-sticks .res small{color:#f2b233;font-size:13px}
 @keyframes twroll{0%{transform:rotateX(0) translateY(0)}50%{transform:rotateX(180deg) translateY(-10px)}100%{transform:rotateX(360deg) translateY(0)}}
+.tw-big{font-size:30px;font-weight:800;fill:#7a2e14}
 .tw-hop{animation:twhop .19s ease}@keyframes twhop{from{transform-box:fill-box;transform-origin:center;transform:scale(1.35)}to{transform-box:fill-box;transform-origin:center;transform:scale(1)}}
 .tw-ring{animation:twring 1s ease}@keyframes twring{from{opacity:1}to{opacity:.2}}
 .tw-target{cursor:pointer}.tw-target:hover circle{fill:rgba(59,130,246,.38)}
-.tw-talk{display:flex;flex-direction:column;gap:6px}
-.tw-msg{max-width:86%;background:#23262f;border-radius:12px;padding:6px 10px}.tw-msg .who{font-size:12px;margin-bottom:2px}.tw-msg .act{color:#9aa0ac;font-style:italic}
-.tw-msg.me{align-self:flex-end;background:#2b4a7a}.tw-msg.new{animation:twin .4s ease}
-.tw-dots{display:inline-flex;gap:3px;vertical-align:middle}.tw-dots i{width:5px;height:5px;border-radius:50%;background:#f2b233;animation:twdot 1s infinite}.tw-dots i:nth-child(2){animation-delay:.15s}.tw-dots i:nth-child(3){animation-delay:.3s}
+/* 오른쪽: 대화창 */
+.tw-side{flex:0 0 400px;display:flex;flex-direction:column;min-height:0;background:var(--tw-el);border-left:1px solid var(--tw-bd)}
+.tw-tabs{display:flex;gap:4px;padding:10px 12px;border-bottom:1px solid var(--tw-bd)}
+.tw-tabs button{flex:1;border:0;background:transparent;color:var(--tw-mu);padding:6px 4px;border-radius:9px;cursor:pointer;font:inherit;font-size:13px;font-weight:600}
+.tw-tabs button:hover{color:var(--tw-tx)}.tw-tabs button.on{background:var(--tw-sub);color:var(--tw-tx)}
+.tw-log{flex:1;min-height:0;overflow:auto;padding:12px 14px;font-size:13px}
+.tw-rec>div{padding:3px 0}.tw-rec .say b{color:var(--tw-gold)}.tw-rec .say i{color:var(--tw-mu)}.tw-rec .game{color:var(--tw-mu)}.tw-rec .sys{color:var(--tw-mu);font-style:italic;opacity:.8}.tw-rec .win{color:var(--tw-gold);font-weight:700}.tw-rec .chat b{color:var(--tw-pri)}
+.tw-talk{display:flex;flex-direction:column}
+.tw-empty{margin:auto;text-align:center;color:var(--tw-mu);font-size:13px;padding:30px 10px}
+.tw-m{display:flex;gap:9px;align-items:flex-start;margin-top:12px}
+.tw-m.cont{margin-top:3px}
+.tw-m .gap{flex:0 0 34px}
+.tw-m .col{display:flex;flex-direction:column;align-items:flex-start;min-width:0;max-width:calc(100% - 46px)}
+.tw-m .who{font-size:12px;font-weight:700;margin:0 0 4px 3px}
+.tw-m .bub{background:var(--tw-sub);padding:8px 12px;border-radius:4px 16px 16px 16px;white-space:pre-wrap;word-break:break-word;font-size:13.5px;line-height:1.5}
+.tw-m.cont .bub{border-radius:16px}
+.tw-m .bub .act{display:block;font-size:12px;color:var(--tw-mu);font-style:italic;margin-bottom:2px}
+.tw-m .bub.only{background:transparent;border:1px dashed var(--tw-bd);color:var(--tw-mu);font-style:italic;font-size:12.5px}
+.tw-m.me{justify-content:flex-end}
+.tw-m.me .col{align-items:flex-end;max-width:82%}
+.tw-m.me .bub{background:var(--tw-pri);color:#fff;border-radius:16px 4px 16px 16px}
+.tw-m.me.cont .bub{border-radius:16px}
+.tw-m.new .bub{animation:twpop .28s cubic-bezier(.2,1.3,.4,1)}
+@keyframes twpop{from{opacity:0;transform:scale(.92) translateY(4px)}to{opacity:1;transform:none}}
+.tw-sysline{align-self:center;margin:14px 0 4px;font-size:12px;font-weight:700;color:var(--tw-gold);background:color-mix(in srgb,var(--tw-gold) 14%,transparent);padding:3px 12px;border-radius:999px}
+.tw-compose{display:flex;gap:8px;padding:10px 12px;border-top:1px solid var(--tw-bd);align-items:center}
+.tw-compose input{flex:1;min-width:0;background:var(--tw-bg);border:1px solid var(--tw-bd);color:var(--tw-tx);border-radius:999px;padding:9px 15px;font:inherit;outline:none}
+.tw-compose input:focus{border-color:var(--tw-pri)}
+.tw-send{flex:0 0 auto;width:38px;height:38px;border-radius:50%;border:0;background:var(--tw-pri);color:#fff;cursor:pointer;font-size:15px;display:grid;place-items:center}
+.tw-send:disabled{opacity:.45;cursor:default}
+.tw-dots{display:inline-flex;gap:3px;vertical-align:middle;align-items:center}.tw-dots i{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.25;animation:twdot 1s infinite}.tw-dots i:nth-child(2){animation-delay:.15s}.tw-dots i:nth-child(3){animation-delay:.3s}
 @keyframes twdot{0%,100%{opacity:.25}50%{opacity:1}}
-@media (max-width:760px){.tw-game{flex-direction:column}.tw-right{border-left:0;border-top:1px solid #2f3139}.tw-left{padding:6px}}
+.tw-in2{animation:twin .4s ease}@keyframes twin{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+@media (max-width:760px){.tw-game{flex-direction:column;overflow:auto}.tw-stage{flex:0 0 auto;overflow:visible;padding:12px 8px}.tw-side{flex:0 0 auto;height:72vh;border-left:0;border-top:1px solid var(--tw-bd)}.tw-pl{min-width:0;padding-right:10px}.tw-callout{max-width:180px}}
 `;
 
 export function setup(ctx) {
@@ -109,7 +170,7 @@ export function setup(ctx) {
   });
 
   // ── 상태 ──
-  const S = { closing: null, chatId: '', st: null, roomId: '', room: null, view: 'lobby', tab: 'talk', error: '', busy: false, all: false, peek: false, form: { game: 'yut', seats: [], pieces: 4, title: '' }, draft: '', shown: new Set(), queue: [], fresh: '', shownRoom: '', trDraft: null, books: null, entries: null, bookId: '', conns: null, preview: '' };
+  const S = { closing: null, chatId: '', st: null, roomId: '', room: null, view: 'lobby', tab: 'talk', error: '', busy: false, all: false, peek: false, form: { game: 'yut', seats: [], pieces: 4, title: '' }, draft: '', shown: new Set(), queue: [], fresh: '', shownRoom: '', trDraft: null, books: null, entries: null, bookId: '', conns: null, preview: '', saidAt: {} };
   const activeChatId = () => { try { return ctx.getActiveChat?.()?.chatId || ''; } catch { return ''; } };
   const fail = (e) => { S.error = e?.message || String(e); S.busy = false; render(); drawer.render(); };
   async function refresh() {
@@ -182,7 +243,7 @@ export function setup(ctx) {
     }
     if (l.kind === 'win') { reveal(l.id); S.fx = { kind: 'win', seat: l.seat }; render(); return wait(2000, my); }
     if (l.kind === 'say') {
-      reveal(l.id); S.fx = null;
+      reveal(l.id); S.fx = null; S.saidAt[l.id] = Date.now();
       const full = l.text || '';
       S.typing = { id: l.id, n: 0 }; render();
       await new Promise((res) => {
@@ -198,7 +259,7 @@ export function setup(ctx) {
       S.typing = null; render();
       return wait(500 + Math.min(1400, full.length * 18), my);
     }
-    reveal(l.id); render();
+    reveal(l.id); if (l.kind === 'chat') S.saidAt[l.id] = Date.now(); render();
     return l.kind === 'chat' ? true : wait(mine ? 200 : 600, my);
   }
   const skipAll = () => { stopPlay(); for (const id of [...S.queue, ...(S.taken || [])]) S.shown.add(id); S.queue = []; S.taken = new Set(); render(); };
@@ -224,60 +285,72 @@ export function setup(ctx) {
   const enter = async (id) => { skipAll(); S.shownRoom = ''; S.roomId = id; S.view = 'room'; S.tab = 'talk'; S.pickTo = null; S.trDraft = null; S.room = null; await refreshRoom(); render(); };
 
   // ══════════ 창 ══════════
+  // 이세계 편지처럼 앱 화면 전체(mountApp app-overlay). 못 쓰면 떠 있는 창 → 오른쪽 붙이기.
   const root = el('div', { class: 'tw-root' });
   const removeStyle = typeof ctx.dom?.addStyle === 'function' ? ctx.dom.addStyle(CSS) : null;
   let win = null;
   const narrow = () => window.innerWidth < 760;
-  try {
-    if (narrow() && typeof ctx.ui.mountApp === 'function') {
-      const m = ctx.ui.mountApp({ className: 'tw-mount', position: 'app-overlay' });
-      m.root.append(el('div', { style: 'position:fixed;inset:0;display:flex;z-index:9989' }, [root]));
-      if (!removeStyle) m.root.append(el('style', { text: CSS }));
-      m.setVisible(false);
-      let vis = false;
-      win = { show: () => { vis = true; m.setVisible(true); }, hide: () => { vis = false; m.setVisible(false); }, visible: () => vis, destroy: () => m.destroy() };
-    } else {
-      const w = Math.min(1040, window.innerWidth - 40), h = Math.min(720, window.innerHeight - 40);
-      const fw = ctx.ui.createFloatWidget({ width: w, height: h, initialPosition: { x: Math.max(8, Math.round((window.innerWidth - w) / 2)), y: Math.max(8, Math.round((window.innerHeight - h) / 2)) }, snapToEdge: false, tooltip: '투게더', chromeless: true, touchScrollMode: 'native' });
-      fw.root.append(el('div', { style: `width:${w}px;height:${h}px` }, [root]));
-      if (!removeStyle) fw.root.append(el('style', { text: CSS }));
-      fw.setVisible(false);
-      win = { show: () => fw.setVisible(true), hide: () => fw.setVisible(false), visible: () => fw.isVisible(), destroy: () => fw.destroy() };
-    }
-  } catch {
-    try {
-      const p = ctx.ui.requestDockPanel({ edge: 'right', title: '투게더', size: 520, minSize: 360, maxSize: 900, resizable: true, startCollapsed: true });
-      p.root.append(root);
-      if (!removeStyle) p.root.append(el('style', { text: CSS }));
-      win = { show: () => p.expand(), hide: () => p.collapse(), visible: () => !p.isCollapsed(), destroy: () => p.destroy?.() };
-    } catch { win = null; }
-  }
-  for (const ev of ['pointerdown', 'mousedown', 'touchstart']) root.addEventListener(ev, (e) => { if (!e.target.closest?.('.tw-bar') || e.target.closest?.('button')) e.stopPropagation(); }, { passive: true });
+  const mkPage = () => {
+    if (typeof ctx.ui.mountApp !== 'function') throw new Error('mountApp 없음');
+    const m = ctx.ui.mountApp({ className: 'tw-mount', position: 'app-overlay' });
+    m.root.append(el('div', { class: 'tw-page' }, [root]));
+    if (!removeStyle) m.root.append(el('style', { text: CSS }));
+    m.setVisible(false);
+    let vis = false;
+    const onKey = (e) => { if (e.key === 'Escape' && vis && !e.isComposing) { e.preventDefault(); toggle(false); } };
+    document.addEventListener('keydown', onKey);
+    return { show: () => { vis = true; m.setVisible(true); }, hide: () => { vis = false; m.setVisible(false); }, visible: () => vis, destroy: () => { document.removeEventListener('keydown', onKey); m.destroy(); } };
+  };
+  const mkFloat = () => {
+    const w = Math.min(1040, window.innerWidth - 40), h = Math.min(720, window.innerHeight - 40);
+    const fw = ctx.ui.createFloatWidget({ width: w, height: h, initialPosition: { x: Math.max(8, Math.round((window.innerWidth - w) / 2)), y: Math.max(8, Math.round((window.innerHeight - h) / 2)) }, snapToEdge: false, tooltip: '투게더', chromeless: true, touchScrollMode: 'native' });
+    root.classList.add('tw-float');
+    fw.root.append(el('div', { style: `width:${w}px;height:${h}px` }, [root]));
+    if (!removeStyle) fw.root.append(el('style', { text: CSS }));
+    fw.setVisible(false);
+    for (const ev of ['pointerdown', 'mousedown', 'touchstart']) root.addEventListener(ev, (e) => { if (!e.target.closest?.('.tw-bar') || e.target.closest?.('button')) e.stopPropagation(); }, { passive: true });
+    return { show: () => fw.setVisible(true), hide: () => fw.setVisible(false), visible: () => fw.isVisible(), destroy: () => fw.destroy() };
+  };
+  const mkDock = () => {
+    const p = ctx.ui.requestDockPanel({ edge: 'right', title: '투게더', size: 520, minSize: 360, maxSize: 900, resizable: true, startCollapsed: true });
+    p.root.append(root);
+    if (!removeStyle) p.root.append(el('style', { text: CSS }));
+    return { show: () => p.expand(), hide: () => p.collapse(), visible: () => !p.isCollapsed(), destroy: () => p.destroy?.() };
+  };
+  for (const mk of [mkPage, mkFloat, mkDock]) { try { win = mk(); break; } catch {} }
   const toggle = (force) => {
     if (!win) return;
     const open = force ?? !win.visible();
     if (open) { win.show(); refresh(); } else win.hide();
   };
+  // 창 크기가 바뀌면 판 크기를 다시 잰다
+  let rzT = null;
+  const onResize = () => { clearTimeout(rzT); rzT = setTimeout(() => { if (win?.visible()) render(); }, 120); };
+  window.addEventListener('resize', onResize);
 
   // ── 그리기 ──
   function render() {
     const a = document.activeElement;
     const key = root.contains(a) ? a?.dataset?.k : '';
     const caret = key ? [a.selectionStart, a.selectionEnd] : null;
-    root.replaceChildren(bar(), el('div', { class: 'tw-body', style: S.view === 'room' ? 'padding:0;overflow:hidden' : '' }, [
-      S.error ? el('div', { class: 'tw-err', style: S.view === 'room' ? 'margin:8px' : '', text: S.error }) : null,
-      S.view === 'room' ? roomView() : S.view === 'new' ? newView() : lobbyView(),
-    ]));
+    const inRoom = S.view === 'room';
+    const err = S.error ? el('div', { class: 'tw-err', style: inRoom ? 'margin:8px 12px' : '', text: S.error }) : null;
+    root.replaceChildren(bar(), inRoom
+      ? el('div', { class: 'tw-body', style: 'padding:0;overflow:hidden;display:flex;flex-direction:column' }, [err, el('div', { style: 'flex:1;min-height:0' }, [roomView()])])
+      : el('div', { class: 'tw-body' }, [el('div', { class: 'tw-wrap' }, [err, S.view === 'new' ? newView() : lobbyView()])]));
     if (key) { const n = root.querySelector(`[data-k="${key}"]`); if (n) { n.focus(); try { n.setSelectionRange(caret[0], caret[1]); } catch {} } }
   }
   function bar() {
     const room = S.view === 'room' ? S.room : null;
+    const sub = room ? [room.story?.place, room.story?.startAt != null ? fmtLabel(room.story.startAt) : '', room.status === 'closed' ? '닫힌 방' : ''].filter(Boolean).join(' · ') : S.view === 'new' ? '새 방' : S.st?.chatName ? `${S.st.chatName}` : '캐릭터들과 같이 노는 방';
     return el('div', { class: 'tw-bar' }, [
-      S.view !== 'lobby' ? el('button', { class: 'tw-btn', text: '← 방 목록', onclick: () => { S.view = 'lobby'; S.roomId = ''; S.room = null; S.error = ''; refresh(); } }) : null,
-      el('b', { text: room ? room.title : '투게더' }),
-      room ? el('small', { text: [room.story?.place, room.story?.startAt != null ? fmtLabel(room.story.startAt) : '', room.status === 'closed' ? '닫힌 방' : ''].filter(Boolean).join(' · ') }) : el('small', { text: S.st?.chatName ? `— ${S.st.chatName}` : '' }),
+      S.view !== 'lobby'
+        ? el('button', { class: 'tw-btn ghost', text: '← 방 목록', onclick: () => { skipAll(); S.view = 'lobby'; S.roomId = ''; S.room = null; S.error = ''; S.closing = null; refresh(); } })
+        : el('span', { class: 'tw-logo', html: ICON }),
+      el('div', { class: 'ttl' }, [el('b', { text: room ? room.title : '투게더' }), sub ? el('small', { text: sub }) : null]),
       el('span', { class: 'sp' }),
-      el('button', { class: 'tw-btn', text: '✕', title: '창 닫기(방은 그대로)', onclick: () => toggle(false) }),
+      room && room.status === 'open' ? el('button', { class: 'tw-btn', text: '마무리', title: '방을 닫고 기억을 남겨요', onclick: () => { S.closing = String(Math.max(10, (room.state?.turns || 0) * (S.st?.settings?.minutesPerTurn ?? 1))); render(); } }) : null,
+      el('button', { class: 'tw-x', text: '✕', title: '닫기 (Esc) — 방은 그대로', 'aria-label': '닫기', onclick: () => toggle(false) }),
     ]);
   }
 
@@ -350,55 +423,107 @@ export function setup(ctx) {
   }
 
   // ── 방 ──
-  // 왼쪽 = 판(시스템 연출·사건 한 줄·내 차례 조작), 오른쪽 = 좌석 + 대화창(대사만). 전체 기록은 「기록」 탭.
+  // 가운데 = 자리 띠(얼굴·말 개수·차례·잠깐 뜨는 말풍선) + 판(시스템 연출) + 사건 한 줄 + 조작. 오른쪽 = 대화창(메신저처럼, 대사만).
+  const avUrl = (s) => {
+    if (s.characterId) return `/api/v1/characters/${encodeURIComponent(s.characterId)}/avatar?size=sm`;
+    const pid = s.me ? s.personaId || S.st?.personaId : '';
+    return pid ? `/api/v1/personas/${encodeURIComponent(pid)}/avatar` : '';
+  };
+  const noAv = new Set();
+  function avatar(s, size = 40) {
+    const box = el('span', { class: 'tw-av', style: `--c:${s?.color || '#888'};--s:${size}px`, title: s?.name || '' }, [(s?.name || '?').slice(0, 1)]);
+    const url = s ? avUrl(s) : '';
+    if (url && !noAv.has(url)) {
+      const img = el('img', { src: url, alt: '', draggable: false });
+      img.addEventListener('error', () => { noAv.add(url); img.remove(); });
+      box.append(img);
+    }
+    return box;
+  }
+  const dots = () => el('span', { class: 'tw-dots' }, [el('i'), el('i'), el('i')]);
   function roomView() {
     const r = S.room;
-    if (!r) return el('div', { style: 'padding:12px', text: '불러오는 중…' });
-    const size = Math.max(260, Math.min(460, (root.clientHeight || 620) - 150, narrow() ? window.innerWidth - 40 : 460));
+    if (!r) return el('div', { style: 'padding:16px', class: 'm', text: '불러오는 중…' });
+    const W = root.clientWidth || window.innerWidth, H = root.clientHeight || window.innerHeight;
+    const rows = W - 432 > 0 ? Math.ceil(r.seats.length / Math.max(1, Math.floor((W - 432) / 190))) : 1;
+    const size = narrow() ? Math.max(240, Math.min(460, W - 24)) : Math.max(260, Math.min(640, W - 400 - 40, H - 60 - rows * 62 - 160));
     const vs = viewState(r);
     return el('div', { class: 'tw-game' }, [
-      el('div', { class: 'tw-left' }, [boardBox(r, size, vs), eventLine(r, vs), actions(r)]),
-      el('div', { class: 'tw-right' }, [
-        el('div', { class: 'tw-seats' }, r.seats.map((s) => seatCard(r, s, vs))),
-        el('div', { class: 'tw-tabs' }, [['talk', '대화'], ['log', '기록'], ['tracker', `규칙·트래커${r.trackers.length + (r.rules?.length || 0) ? ` ${r.trackers.length + (r.rules?.length || 0)}` : ''}`], ...(r.status === 'closed' ? [['memory', '기억']] : [])].map(([k, t]) => el('button', { class: `tw-btn ${S.tab === k ? 'on' : ''}`, text: t, onclick: () => { S.tab = k; render(); } }))),
+      el('div', { class: 'tw-stage' }, [
+        el('div', { class: 'tw-players' }, r.seats.map((s) => playerPill(r, s, vs))),
+        boardBox(r, size, vs),
+        eventLine(r, vs),
+        actions(r),
+      ]),
+      el('div', { class: 'tw-side' }, [
+        el('div', { class: 'tw-tabs' }, [['talk', '대화'], ['log', '기록'], ['tracker', `규칙·트래커${r.trackers.length + (r.rules?.length || 0) ? ` ${r.trackers.length + (r.rules?.length || 0)}` : ''}`], ...(r.status === 'closed' ? [['memory', '기억']] : [])].map(([k, t]) => el('button', { class: S.tab === k ? 'on' : '', text: t, onclick: () => { S.tab = k; render(); } }))),
         S.tab === 'tracker' ? trackerView(r) : S.tab === 'memory' ? el('div', { class: 'tw-log' }, [memoryCard(S.st?.rooms.find((x) => x.id === r.id) || r)]) : S.tab === 'log' ? logView(r) : talkView(r),
         talkInput(r),
       ]),
     ]);
   }
-  function seatCard(r, s, st) {
+  // 이 자리의 최근 말(자기 다음 던지기 전까지). 방금 나온 말만 말풍선으로 잠깐 띄운다.
+  function lastSay(r, s) {
+    const v = visLog(r);
+    for (let i = v.length - 1; i >= Math.max(0, v.length - 10); i--) {
+      if ((v[i].kind === 'say' || v[i].kind === 'chat') && v[i].seat === s.id) return v[i];
+      if (v[i].kind === 'game' && v[i].ev?.type === 'throw' && v[i].seat === s.id) return null;
+    }
+    return null;
+  }
+  function playerPill(r, s, st) {
     const pl = st?.players.find((p) => p.seat === s.id);
     const turn = st && r.status === 'open' && st.phase !== 'over' && st.players[st.turn]?.seat === s.id;
-    const v = visLog(r);
-    let say = null;
-    for (let i = v.length - 1; i >= Math.max(0, v.length - 10); i--) { if (v[i].kind === 'say' && v[i].seat === s.id) { say = v[i]; break; } if (v[i].kind === 'game' && v[i].ev?.type === 'throw' && v[i].seat === s.id) break; }
     const nextL = S.queue.length ? r.log.find((l) => l.id === S.queue[0]) : null;
     const thinking = !revealing() && (r.thinking === s.id || (r.thinking === 'table' && !s.me));
-    return el('div', { class: `tw-seat ${turn ? 'turn' : ''}` }, [
-      el('div', { class: 'nm' }, [el('span', { class: 'dot', style: `background:${s.color}` }), s.name, s.me ? el('span', { class: 'm', text: '(나)' }) : null]),
-      pl ? el('div', { class: 'm', text: `대기 ${pl.pos.filter((x) => x === 'home').length} · 남 ${pl.pos.filter((x) => x === 'done').length}/${st.pieces}` }) : null,
-      (nextL?.kind === 'say' && nextL.seat === s.id) || thinking ? el('div', { class: 'think' }, [el('span', { class: 'tw-dots' }, [el('i'), el('i'), el('i')])]) : say && !s.me ? el('div', { class: 'bub' }, [el('span', { 'data-typing': say.id, text: sayText(say) })]) : null,
+    let call = null;
+    if (thinking || (nextL?.kind === 'say' && nextL.seat === s.id)) call = el('div', { class: 'tw-callout wait' }, [dots()]);
+    else {
+      const say = lastSay(r, s);
+      const age = say && S.saidAt[say.id] ? Date.now() - S.saidAt[say.id] : Infinity;
+      if (say?.text && age < 9000) call = el('div', { class: 'tw-callout', style: `animation-delay:-${Math.max(0, age)}ms` }, [el('div', { class: 'tx', 'data-typing': say.id, text: sayText(say) })]);
+    }
+    return el('div', { class: `tw-pl ${turn ? 'turn' : ''}`, style: `--c:${s.color}` }, [
+      avatar(s, 40),
+      el('div', { class: 'info' }, [
+        el('div', { class: 'nm' }, [s.name, s.me ? el('span', { class: 'me', text: '나' }) : null, turn ? el('span', { class: 'tag', text: '차례' }) : null]),
+        pl ? el('div', { class: 'tw-pcs', title: `대기 ${pl.pos.filter((x) => x === 'home').length} · 판 위 ${pl.pos.filter((x) => x !== 'home' && x !== 'done').length} · 남 ${pl.pos.filter((x) => x === 'done').length}` },
+          pl.pos.map((x) => el('span', { class: `tw-pc ${x === 'done' ? 'done' : x === 'home' ? '' : 'on'}` }))) : null,
+      ]),
+      call,
     ]);
   }
-  // 대화창: 대사와 내 말만. 지문은 이름 옆 작은 글씨.
+  // 대화창: 대사와 내 말만(메신저). 같은 사람이 이어 말하면 얼굴·이름은 한 번만. 지문은 말풍선 안 작은 글씨.
   function talkView(r) {
-    const lines = visLog(r).filter((l) => l.kind === 'say' || l.kind === 'chat');
-    const box = el('div', { class: 'tw-log tw-talk' }, [
-      lines.length ? null : el('div', { class: 'm', style: 'text-align:center;margin-top:20px', text: '아직 대화가 없어요. 아래에 한마디 해 보세요.' }),
-      ...lines.slice(-120).map((l) => {
-        const who = r.seats.find((s) => s.id === l.seat);
-        const me = !!who?.me;
-        return el('div', { class: `tw-msg ${me ? 'me' : ''} ${l.id === S.fresh ? 'new' : ''}` }, [
-          me ? null : el('div', { class: 'who' }, [el('b', { style: `color:${who?.color || '#f2b233'}`, text: who?.name || '' }), l.act ? el('span', { class: 'act', text: ` ${l.act}` }) : null]),
-          l.text ? el('div', { class: 'txt', 'data-typing': l.id, text: sayText(l) }) : null,
-        ]);
-      }),
-    ]);
+    const lines = visLog(r).filter((l) => l.kind === 'say' || l.kind === 'chat' || l.kind === 'win');
+    const out = [];
+    let prev = '';
+    for (const l of lines.slice(-120)) {
+      if (l.kind === 'win') { out.push(el('div', { class: 'tw-sysline', text: `🏆 ${l.text || '승리'}` })); prev = ''; continue; }
+      const who = r.seats.find((s) => s.id === l.seat);
+      const me = !!who?.me;
+      const cont = prev === l.seat;
+      prev = l.seat;
+      const bub = el('div', { class: `bub ${l.text ? '' : 'only'}` }, [
+        l.act && l.text ? el('span', { class: 'act', text: l.act }) : null,
+        l.text ? el('span', { 'data-typing': l.id, text: sayText(l) }) : l.act || '',
+      ]);
+      out.push(el('div', { class: `tw-m ${me ? 'me' : ''} ${cont ? 'cont' : ''} ${l.id === S.fresh ? 'new' : ''}` }, [
+        me ? null : cont ? el('span', { class: 'gap' }) : avatar(who, 34),
+        el('div', { class: 'col' }, [me || cont ? null : el('div', { class: 'who', style: `color:${who?.color || 'inherit'}`, text: who?.name || '' }), bub]),
+      ]));
+    }
+    // 다음 대사를 준비 중이면 그 사람 자리에 「…」
+    const nextL = S.queue.length ? r.log.find((l) => l.id === S.queue[0]) : null;
+    const waitSeat = nextL?.kind === 'say' ? nextL.seat : !revealing() && r.thinking && r.thinking !== 'table' ? r.thinking : '';
+    const waitWho = r.seats.find((s) => s.id === waitSeat && !s.me);
+    if (waitWho || (!revealing() && r.thinking === 'table')) out.push(el('div', { class: `tw-m ${waitWho && prev === waitWho.id ? 'cont' : ''}` }, [waitWho ? (prev === waitWho.id ? el('span', { class: 'gap' }) : avatar(waitWho, 34)) : el('span', { class: 'gap' }), el('div', { class: 'col' }, [el('div', { class: 'bub', style: 'color:var(--tw-mu)' }, [dots()])])]));
+    const box = el('div', { class: 'tw-log tw-talk' }, out.length ? out : [el('div', { class: 'tw-empty', text: '아직 대화가 없어요.\n아래에 한마디 해 보세요.' , style: 'white-space:pre-line' })]);
     setTimeout(() => { box.scrollTop = box.scrollHeight; }, 0);
     return box;
   }
   function logView(r) {
-    const box = el('div', { class: 'tw-log' }, [
+    const box = el('div', { class: 'tw-log tw-rec' }, [
       r.flow.length ? el('div', { class: 'sys', text: `앞부분 흐름: ${r.flow.join(' ')}` }) : null,
       ...visLog(r).map((l) => {
         const who = r.seats.find((s) => s.id === l.seat);
@@ -414,9 +539,10 @@ export function setup(ctx) {
     const v = visLog(r);
     let last = null;
     for (let i = v.length - 1; i >= 0; i--) if (v[i].kind === 'game' || v[i].kind === 'win' || v[i].kind === 'sys') { last = v[i]; break; }
-    return el('div', { class: 'tw-evline' }, [
-      el('span', { class: 'tx', text: r.status === 'closed' ? r.result : last?.text || '' }),
-      st?.results?.length && r.status === 'open' ? el('span', {}, [' · 남은 결과 ', ...st.results.map((x) => el('span', { class: 'tw-chip', text: x.n }))]) : null,
+    const txt = r.status === 'closed' ? r.result : last?.text || '';
+    return el('div', { class: `tw-evline ${txt || st?.results?.length ? '' : 'none'}` }, [
+      el('span', { class: 'tx', text: txt }),
+      st?.results?.length && r.status === 'open' ? el('span', { class: 'm' }, ['남은 결과 ', ...st.results.map((x) => el('span', { class: 'tw-chip', text: x.n }))]) : null,
     ]);
   }
   // 판: SVG + 연출 겹(배너·윷가락·효과)
@@ -497,7 +623,7 @@ export function setup(ctx) {
       else if (r.myTurn && st.phase === 'move') {
         const list = S.pickTo ? r.options.filter((o) => o.to === S.pickTo) : r.options;
         box.append(el('div', { class: 'm', text: '판에서 파란 칸을 누르거나 아래에서 고르세요.' }), el('div', { class: 'tw-opts' }, list.map((o) => el('button', { class: 'tw-btn', text: o.label, disabled: S.busy, onclick: () => { S.pickTo = null; act('move', { roomId: r.id, optId: o.id }); } }))));
-      } else if (busyAI) box.append(el('div', { class: 'tw-res' }, [el('span', { class: 'tw-dots' }, [el('i'), el('i'), el('i')]), r.thinking === 'table' ? ' 다들 반응하는 중' : r.thinking ? ` ${r.seats.find((s) => s.id === r.thinking)?.name || ''}이(가) 고민 중` : ` ${cur?.name || ''} 차례`]));
+      } else if (busyAI) box.append(el('div', { class: 'tw-wait' }, [dots(), r.thinking === 'table' ? ' 다들 반응하는 중' : r.thinking ? ` ${r.seats.find((s) => s.id === r.thinking)?.name || ''}이(가) 고민 중` : ` ${cur?.name || ''} 차례`]));
       else box.append(el('button', { class: 'tw-btn pri tw-next', text: `다음 ▶ ${cur?.name || ''} 차례`, disabled: S.busy, onclick: () => act('nudge', { roomId: r.id }) }));
       if (S.closing != null) box.append(el('div', { class: 'tw-card', style: 'margin:0' }, [
         el('div', { class: 'm', text: '방을 닫으면 기억 묶음을 만들어 본편에 넘겨요(모델 1회). 이 놀이에 흐른 이야기 시간:' }),
@@ -514,12 +640,10 @@ export function setup(ctx) {
   }
   function talkInput(r) {
     if (r.status !== 'open') return null;
-    const st = r.state;
-    return el('div', { class: 'tw-act' }, [el('div', { class: 'tw-in' }, [
+    return el('div', { class: 'tw-compose' }, [
       el('input', { 'data-k': 'chat', placeholder: '테이블에 한마디 (「다음」이라고 하면 진행)', value: S.draft, oninput: (e) => { S.draft = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) sendChat(r); } }),
-      el('button', { class: 'tw-btn', text: '말하기', disabled: S.busy, onclick: () => sendChat(r) }),
-      el('button', { class: 'tw-btn', text: '마무리', title: '방을 닫고 기억을 남겨요', onclick: () => { S.closing = String(Math.max(10, (st?.turns || 0) * (S.st?.settings?.minutesPerTurn ?? 1))); render(); } }),
-    ])]);
+      el('button', { class: 'tw-send', title: '말하기', 'aria-label': '말하기', text: '➤', disabled: S.busy, onclick: () => sendChat(r) }),
+    ]);
   }
   const sendChat = (r) => { const t = S.draft.trim(); if (!t) return; S.draft = ''; S.tab = 'talk'; act('chat', { roomId: r.id, text: t }); };
   // ── 트래커 ──
@@ -532,7 +656,7 @@ export function setup(ctx) {
       el('label', { class: 'm' }, [el('input', { type: 'checkbox', checked: S.peek, onchange: (e) => { S.peek = e.target.checked; render(); } }), ' 숨김 내용 보기']),
       ...list.map((t, i) => el('div', { class: 'tw-tr' }, [
         el('div', { class: 'tw-row' }, [
-          el('input', { 'data-k': `tn${i}`, value: t.name, style: 'flex:1;background:#121317;border:1px solid #3a3d47;color:#e9e9ee;border-radius:6px;padding:4px 6px', oninput: (e) => { t.name = e.target.value; } }),
+          el('input', { 'data-k': `tn${i}`, value: t.name, style: 'flex:1', oninput: (e) => { t.name = e.target.value; } }),
           el('select', { onchange: (e) => { const v = e.target.value; if (v.startsWith('seat:')) { t.scope = 'seat'; t.seat = v.slice(5); } else { t.scope = v; t.seat = ''; } } }, [
             el('option', { value: 'all', selected: t.scope === 'all', text: '모두' }),
             ...seatOpts.map(([id, n]) => el('option', { value: `seat:${id}`, selected: t.scope === 'seat' && t.seat === id, text: `자리: ${n}` })),
@@ -613,7 +737,7 @@ export function setup(ctx) {
         ]) : el('div', { class: 'm', text: '불러오는 중…' }),
         el('div', { class: 'tw-h', text: '본편에 들어가는 글(지금 채팅)' }),
         el('button', { class: 'tw-btn', text: '보기', onclick: async () => { try { S.preview = (await ask('preview', { chatId: S.chatId })).text || '(넣을 것 없음)'; drawer.render(); } catch (e) { fail(e); } } }),
-        S.preview ? el('pre', { style: 'white-space:pre-wrap;font-size:12px;background:#121317;padding:8px;border-radius:8px', text: S.preview }) : null,
+        S.preview ? el('pre', { style: 'white-space:pre-wrap;font-size:12px;background:var(--tw-bg);border:1px solid var(--tw-bd);padding:8px;border-radius:8px', text: S.preview }) : null,
       ]));
     },
   };
@@ -632,7 +756,8 @@ export function setup(ctx) {
   refresh();
 
   return () => {
-    clearTimeout(rt); stopPlay();
+    clearTimeout(rt); clearTimeout(rzT); stopPlay();
+    window.removeEventListener('resize', onResize);
     offBack?.(); offAction?.(); for (const o of offs) { try { o?.(); } catch {} }
     try { action?.destroy?.(); } catch {}
     try { tab.destroy?.(); } catch {}
