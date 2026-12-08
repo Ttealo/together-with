@@ -107,8 +107,9 @@ test('방 열기 → 한 판 끝까지 → 마무리 → 본편 주입 → 기�
   const tail = c.room.log.slice(-4);
   assert.equal(tail[0].kind, 'chat');
   assert.deepEqual(tail.slice(1).map((l) => l.text), ['아 진짜?', '태오 오빠 또 시작이다', '뭐가 또야']);
-  assert.ok(f.calls.at(-1).messages[1].content.includes('태오은(는) 불렸으니 꼭 대답한다'));
-  assert.ok(f.calls.at(-1).messages[1].content.includes('## 하윤'));
+  const scene = f.calls.filter((q) => q.messages[0].content.startsWith('You play')).at(-1); // 흐름 정리 호출이 뒤에 붙을 수 있음
+  assert.ok(scene.messages[1].content.includes('태오은(는) 불렸으니 꼭 대답한다'));
+  assert.ok(scene.messages[1].content.includes('## 하윤'));
   // 마무리
   const cl = await f.ask('close', { roomId: room.id, minutes: 40 });
   assert.equal(cl.room.status, 'closed');

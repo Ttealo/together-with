@@ -185,6 +185,8 @@ export const YUT_RULES = [
   '업힌 말은 같이 움직이고, 잡힐 때도 같이 잡힌다.',
   '팀 없이 각자 한다(각자전). 던지는 순서는 방을 열 때 엔진이 정했다.',
   '다음 던짐 결과는 아무도 모른다. 누가 「모 나와라」「개다」라고 말해도 결과와 상관없다(엔진이 무작위로 정함).',
+  '아무도 던짐 결과를 고르거나 바꿀 수 없다. 원하는 결과가 나와도 운일 뿐이다: 누가 일부러 그 결과를 냈다고 말하거나, 「다른 걸로 할게요」처럼 결과를 고를 수 있는 척하지 않는다.',
+  '순위·위치·업기·결과는 겸손하든 허세를 부리든 사실과 반대로 말하지 않는다: 1등이 「저는 뒤에서 가요」라고 하거나, 뒤처진 사람이 「내가 제일 앞」이라고 하지 않는다. 순위는 [판]의 「지금 순위」 줄이 전부다.',
   '말이 어디로 가는지, 누가 잡혔는지, 누가 이겼는지, 몇 칸 남았는지는 엔진 기록과 [판]이 전부다. 아무도 말로 바꿀 수 없다.',
 ];
 // 사람이 읽는 규칙 안내(방의 「규칙」 탭)
@@ -245,7 +247,7 @@ export function optionLabel(o, names = []) {
 }
 export function applyThrow(st, r) {
   const ev = { type: 'throw', seat: st.players[st.turn].seat, r: r.n, ...(r.sticks ? { sticks: r.sticks } : {}) };
-  st.results.push({ n: r.n, v: r.v });
+  st.results.push({ n: r.n, v: r.v, g: st.gen || 0 });
   st.last = ev;
   if (r.v >= 4) { st.phase = 'throw'; ev.again = true; return [ev]; }
   st.phase = 'move';
@@ -275,8 +277,9 @@ export function applyMove(st, optId) {
   const pl = st.players[st.turn];
   const idx = o.from === 'home' ? [pl.pos.indexOf('home')] : groups(pl).get(o.from);
   for (const i of idx) pl.pos[i] = o.to === 'END' ? 'done' : o.to;
+  const usedG = st.results[o.ri]?.g;
   st.results.splice(o.ri, 1);
-  const evs = [{ type: 'move', seat: pl.seat, r: o.r, from: o.from, to: o.to, count: idx.length, stack: o.stack }];
+  const evs = [{ type: 'move', seat: pl.seat, r: o.r, from: o.from, to: o.to, count: idx.length, stack: o.stack, saved: (usedG ?? 0) < (st.gen || 0) }];
   for (const oi of o.capture) {
     const op = st.players[oi];
     const k = op.pos.filter((p) => p === o.to).length;
@@ -289,7 +292,7 @@ export function applyMove(st, optId) {
     evs.push({ type: 'win', seat: pl.seat });
     return evs;
   }
-  if (o.capture.length) { st.phase = 'throw'; evs.push({ type: 'bonus', seat: pl.seat }); return evs; }
+  if (o.capture.length) { st.gen = (st.gen || 0) + 1; st.phase = 'throw'; evs.push({ type: 'bonus', seat: pl.seat }); return evs; }
   if (!st.results.length) { evs.push(...endTurn(st)); return evs; }
   evs.push(...settle(st));
   return evs;
@@ -316,7 +319,12 @@ export function yutBoardText(st, names) {
     const reach = [...groups(p).keys()].map((n) => `    ${nodeName(n)} 말: ${reachText(n)}`);
     return [head, ...reach].join('\n');
   });
-  return [YUT_MAP, `윷놀이 ${st.round}바퀴째, 말 ${st.pieces}개씩, 각자전. 남은 던짐 결과: ${st.results.map((r) => r.n).join(', ') || '없음'}`, ...lines, ...yutFacts(st, names)].join('\n');
+  const facts = yutFacts(st, names);
+  return [YUT_MAP, facts[0], `윷놀이 ${st.round}바퀴째, 말 ${st.pieces}개씩, 각자전. 남은 던짐 결과: ${st.results.map((r) => r.n).join(', ') || '없음'}`, ...lines, ...facts.slice(1)].join('\n');
+}
+// 순위: 남은 거리 합(대기 말 21칸, 난 말 0칸) 적은 순
+export function yutStanding(st, names) {
+  return st.players.map((p, i) => ({ name: names[i], seat: p.seat, total: p.pos.reduce((a, x) => a + toGo(x), 0), stack: [...groups(p).values()].some((g) => g.length > 1) })).sort((a, b) => a.total - b.total);
 }
 const STEP_NAME = { '-1': '빽도', 1: '도', 2: '개', 3: '걸', 4: '윷', 5: '모' };
 const spot = (x) => (x === 'END' ? '나감' : x ? nodeName(x) : '못 감');
@@ -336,9 +344,9 @@ export const YUT_MAP = [
 // 엔진이 계산한 관계 사실: 남은 거리 합·앞선 순서, 다음 던짐에 누가 누구를 잡을 수 있는지(모델이 셈하지 않게)
 export function yutFacts(st, names) {
   const out = [];
-  const total = st.players.map((p) => p.pos.reduce((a, x) => a + toGo(x), 0));
-  const order = total.map((t, i) => [t, i]).sort((a, b) => a[0] - b[0]);
-  out.push(`앞선 순서(남은 거리 합, 적을수록 앞섬): ${order.map(([t, i]) => `${names[i]} ${t}칸`).join(' > ')}`);
+  const sd = yutStanding(st, names);
+  const gap = sd.length > 1 ? sd[1].total - sd[0].total : 0;
+  out.unshift(`지금 순위(엔진 계산, 남은 거리 합이 적을수록 앞섬): ${sd.map((x, k) => `${k + 1}등 ${x.name}(${x.total}칸)`).join(' · ')}${gap > 0 ? ` — 1등 ${sd[0].name}, 2등과 ${gap}칸 차` : ' — 1등 공동'}`);
   const threats = [];
   st.players.forEach((p, i) => {
     const froms = [...groups(p).keys()];
@@ -369,7 +377,7 @@ export function yutEventText(ev, nameOf) {
   const n = (s) => nameOf(s);
   switch (ev.type) {
     case 'throw': return `${n(ev.seat)} 던짐 → ${ev.r}${ev.again ? ' (한 번 더)' : ''}`;
-    case 'move': return `${n(ev.seat)} ${ev.r}: ${ev.from === 'home' ? '새 말' : nodeName(ev.from)}${ev.count > 1 ? ` ${ev.count}개` : ''} → ${ev.to === 'END' ? '남!' : nodeName(ev.to)}${ev.stack ? ' (업음)' : ''}`;
+    case 'move': return `${n(ev.seat)} ${ev.r}${ev.saved ? '(남겨 둔 결과)' : ''}: ${ev.from === 'home' ? '새 말' : nodeName(ev.from)}${ev.count > 1 ? ` ${ev.count}개` : ''} → ${ev.to === 'END' ? '남!' : nodeName(ev.to)}${ev.stack ? ' (업음)' : ''}`;
     case 'capture': return `${josa(n(ev.seat), '이', '가')} ${n(ev.victim)}의 말 ${ev.count}개를 잡음! (한 번 더)`;
     case 'wasted': return `${n(ev.seat)} — ${josa(ev.r, '은', '는')} 쓸 곳이 없어 넘어감`;
     case 'turn': return '';
@@ -456,13 +464,37 @@ export function rulesBlock(builtin = [], rules = []) {
 const KNUM = { 한: 1, 두: 2, 세: 3, 네: 4, 다섯: 5, 여섯: 6, 일곱: 7, 여덟: 8, 아홉: 9, 열: 10 };
 const RES_RE = /(^|[\s"'“‘(,.!?~])(빽도|걸|윷|모)(?=\s*(?:나왔|나온|떴|뜬|이네|이다|이야|이었|였|다(?:[!.~?\s]|$)|네(?:[!.~?\s]|$)|야(?:[!.~?\s]|$)|!))/g; // 「걸 나왔다」「모다!」 같은 단정만(바람·가정은 통과)
 export const numsIn = (text) => new Set([...String(text || '').matchAll(/\d+/g)].map((m) => Number(m[0])));
-export function beatFits(b, { nums = null, results = null } = {}) {
+export function beatFits(b, { nums = null, results = null, standing = null, speaker = '' } = {}) {
   const t = `${b?.act || ''} ${b?.say || ''}`;
   if (nums) {
     for (const m of t.matchAll(/(\d+)\s*칸/g)) if (!nums.has(Number(m[1]))) return false;
     for (const m of t.matchAll(/(한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*칸/g)) if (!nums.has(KNUM[m[1]])) return false;
   }
   if (results) for (const m of t.matchAll(RES_RE)) if (!results.has(m[2])) return false;
+  if (standing?.length > 1 && speaker && !standingFits(b, speaker, standing)) return false;
+  return true;
+}
+const LEAD_SELF = /(?:내가|제가|나|저|난|전)\s*(?:지금\s*|이미\s*)?(?:제일|가장|젤)\s*앞|(?:내가|제가|나|저)\s*(?:지금\s*)?(?:1등|일등|선두)/;
+const BEHIND_SELF = /(?:저는|나는|난|전|제가|내가)\s*(?:그냥\s*|지금\s*|아직\s*)*(?:제일\s*)?(?:뒤에서|뒤쪽|뒤처|뒤떨어|꼴찌|꼴등|한참\s*뒤)/;
+const STACK_RE = /업(?:히|혀|힌|힐|힘|었|어서|는다|고\s|기)|포개/;
+// 순위·업기 말이 엔진 사실과 맞나. standing = yutStanding 결과, speaker = 말하는 사람 이름
+export function standingFits(b, speaker, standing) {
+  const say = String(b?.say || ''), act = String(b?.act || '');
+  const top = standing[0].total;
+  const me = standing.find((x) => x.name === speaker);
+  if (!me) return true;
+  const first = me.total === top;
+  if (LEAD_SELF.test(say) && !first) return false;
+  if (BEHIND_SELF.test(say) && first && standing[1].total > top) return false;
+  for (const o of standing) {
+    if (!o.name || o.name === speaker) continue;
+    const nm = o.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const lead = new RegExp(`${nm}\\s*(?:이|가|는|은|님|씨)?\\s*(?:이|가)?\\s*(?:지금\\s*)?(?:제일|가장|젤)\\s*앞|${nm}\\s*(?:이|가|님|씨)?\\s*(?:1등|일등|선두)`);
+    if (lead.test(say) && o.total !== top) return false;
+  }
+  // 자기 말을 업는 몸짓·말: 다른 사람 이름이 없으면 말하는 사람 얘기로 보고, 그 사람에게 업힌 말이 있어야 한다
+  const about = standing.some((o) => o.name !== speaker && (say.includes(o.name) || act.includes(o.name)));
+  if (!about && STACK_RE.test(`${act} ${say}`) && !me.stack) return false;
   return true;
 }
 // 진행 요구로 읽을 말(「다음」 「던져」 「○○ 차례인데?」 …)

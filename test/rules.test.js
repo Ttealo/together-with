@@ -81,7 +81,7 @@ test('말 양 「끔」: 모델을 부르지 않고 엔진이 끝까지 둔다',
 test('장면: 판과 어긋난 토막은 버리고, 규칙 칸·사실 칸이 들어가고, 「다음은 ~인데?」면 진행', async () => {
   const f = host((req) => {
     const u = req.messages[1].content;
-    if (u.includes('테이블에 방금')) return JSON.stringify({ proceed: true, beats: [{ who: '태오', say: '알았어 알았어' }, { who: '하윤', say: '방금 모 나왔잖아!' }, { who: '하윤', say: '열 칸 남았다' }] });
+    if (u.includes('테이블에 방금')) return JSON.stringify({ proceed: true, beats: [{ who: '태오', say: '알았어 알았어' }, { who: '하윤', say: '방금 모 나왔잖아!' }, { who: '하윤', say: '99칸 남았다' }] });
     return JSON.stringify({ beats: [] });
   });
   start(f.api, { delay: 0 });
@@ -98,7 +98,9 @@ test('장면: 판과 어긋난 토막은 버리고, 규칙 칸·사실 칸이 �
   assert.ok(p.includes('[고정 규칙 — 절대 바뀌지 않는다') && p.includes('- [거래] 흥정 가능') && p.includes('[판 — 엔진 사실'));
   const says = c.room.log.filter((l) => l.kind === 'say').map((l) => l.text);
   assert.ok(says.includes('알았어 알았어'));
-  assert.ok(!says.includes('방금 모 나왔잖아!') && !says.includes('열 칸 남았다'));
+  assert.ok(!says.includes('99칸 남았다'));
+  // 모가 실제로 최근에 나왔으면 그 말은 맞는 말이라 통과한다
+  if (!c.room.log.some((l) => l.ev?.type === 'throw' && l.ev.r === '모')) assert.ok(!says.includes('방금 모 나왔잖아!'));
   r = await idle(f.ask, room.id);
   assert.ok(r.state.turns > turns || r.state.phase === 'over', '진행됨');
 });
@@ -109,7 +111,7 @@ test('판 사실: 앞선 순서와 잡을 수 있는 거리는 엔진이 계산'
   const st = newYut([{ id: 'a' }, { id: 'b' }], 2);
   st.players[0].pos = ['o6', 'o6']; st.players[1].pos = ['o2', 'home'];
   const f = yutFacts(st, ['시르', '모카']).join('\n');
-  assert.match(f, /앞선 순서.*시르 28칸 > 모카 39칸/);
+  assert.ok(f.includes('1등 시르(28칸) · 2등 모카(39칸) — 1등 시르, 2등과 11칸 차'));
   assert.match(f, /모카: 바깥 2번째 칸 말이 윷\(4칸\)면 시르의 바깥 6번째 칸 말을 잡음/);
   assert.ok(!/시르: 대기/.test(f), '대기 말 없는 사람은 새 말 줄 없음');
 });
@@ -153,4 +155,35 @@ test('내가 잡으면 잡힌 사람이 반응한다(옮기기 응답은 기다�
   assert.ok(sc, '잡기 반응 장면');
   assert.ok(sc.messages[1].content.includes('[지도 — 칸 이름과 길'));
   assert.ok(r.log.some((l) => l.kind === 'say' && l.text === '아 내 말!'));
+});
+
+// 0.6.1: 실제 기록에서 나온 틀린 대사들
+import { standingFits, yutStanding, applyMove as mv, applyThrow as th, yutOptions as yo } from '../src/core.js';
+test('순위·업기 대사 검사(실제 기록 사례)', () => {
+  const st = newYut([{ id: 'me' }, { id: 'mo' }, { id: 'du' }, { id: 'co' }], 4);
+  st.players[0].pos = ['o6', 'o6', 'home', 'home'];
+  st.players[1].pos = ['home', 'home', 'home', 'home'];
+  st.players[2].pos = ['a4', 'a4', 'o2', 'o2'];
+  st.players[3].pos = ['o12', 'home', 'home', 'home'];
+  const sd = yutStanding(st, ['시르', '모카', '두부', '콜백']);
+  assert.equal(sd[0].name, '두부');
+  const ok = (say, who, act = '') => standingFits({ say, act }, who, sd);
+  assert.equal(ok('저요? 저는 그냥 뒤에서 조용히 갈게요.', '두부'), false, '1등이 뒤에서 간다');
+  assert.equal(ok('남은 거리로 따지면 내가 제일 앞인데?', '콜백'), false, '3등이 제일 앞');
+  assert.equal(ok('거리로 따지면 시르가 제일 앞이라니까?', '모카'), false, '1등이 아닌 사람을 제일 앞이라 함');
+  assert.equal(ok('두부가 제일 앞이야, 견제해!', '모카'), true);
+  assert.equal(ok('어? 업히네? ㅋㅋㅋ', '모카', '새 말을 포개 올린다'), false, '업힌 말 없는데 업기');
+  assert.equal(ok('두부 업혀서 무섭다', '모카'), true, '남 얘기는 통과');
+  assert.equal(ok('저는 조용히 1등 쫓아가는 중', '시르'), true);
+});
+test('남겨 둔 결과 표시: 잡고 한 번 더 던진 뒤 앞 결과를 쓰면', () => {
+  const st = newYut([{ id: 'a' }, { id: 'b' }], 2);
+  st.players[1].pos = ['o2', 'home'];
+  th(st, { n: '윷', v: 4 }); th(st, { n: '개', v: 2 });
+  const cap = yo(st).find((o) => o.r === '개' && o.from === 'home');
+  mv(st, cap.id); // 잡음 → 한 번 더
+  th(st, { n: '도', v: 1 });
+  const evs = mv(st, yo(st).find((o) => o.r === '윷').id);
+  assert.equal(evs[0].saved, true);
+  assert.match(yutEventText(evs[0], (x) => x), /윷\(남겨 둔 결과\)/);
 });
