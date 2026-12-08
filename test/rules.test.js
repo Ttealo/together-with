@@ -59,7 +59,7 @@ function host(llm) {
   };
   let rq = 0;
   const ask = async (type, extra = {}) => { const requestId = `r${++rq}`; await h.msg({ requestId, type, ...extra }, 'u1'); const r = sent.find((m) => m.requestId === requestId); if (!r?.ok) throw new Error(r?.error); return r; };
-  return { api, ask, calls };
+  return { api, ask, calls, files };
 }
 const idle = async (ask, id) => { for (let i = 0; i < 500; i++) { const { room } = await ask('room', { roomId: id }); if (!room.running && !room.thinking) return room; await new Promise((r) => setTimeout(r, 4)); } throw new Error('안 끝남'); };
 
@@ -124,4 +124,33 @@ test('몸짓 반복·닉네임·조사·윷가락 면', () => {
   const r = throwSticks(() => seq[i++]);
   assert.equal(r.n, '빽도'); assert.equal(r.sticks, '1000');
   assert.ok(YUT_GUIDE.some((g) => g.lines.some((x) => x.includes('무작위'))));
+});
+
+// 0.6.0: 지도·말별 도달 칸, 내가 잡으면 테이블 반응
+import { YUT_MAP, reachText } from '../src/core.js';
+test('지도와 말별 도달 칸은 엔진 길 그대로', () => {
+  assert.match(YUT_MAP, /모\(오른쪽 위\)에 멈춘 말은 다음에: 모 지름길 1 → 모 지름길 2 → 방\(가운데\)/);
+  assert.equal(reachText('home'), '도→바깥 1번째 칸 · 개→바깥 2번째 칸 · 걸→바깥 3번째 칸 · 윷→바깥 4번째 칸 · 모→모(오른쪽 위)');
+  assert.match(reachText('o6'), /빽도→모\(오른쪽 위\) · 도→바깥 7번째 칸 .* 모→바깥 11번째 칸/);
+});
+test('내가 잡으면 잡힌 사람이 반응한다(옮기기 응답은 기다리지 않음)', async () => {
+  const f = host((req) => JSON.stringify({ beats: [{ who: '하윤', say: '아 내 말!' }] }));
+  start(f.api, { delay: 0 });
+  await f.ask('saveSettings', { settings: { talk: 'less', autoRun: 'step' } });
+  const { room } = await f.ask('open', { chatId: 'chat1', game: 'yut', seats: ['tae', 'ha'], pieces: 2 });
+  // 판을 직접 맞춤: 내 차례, 결과 개, 하윤 말이 바깥 2번째 칸
+  const key = [...f.files.keys()].find((k) => k.includes(room.id));
+  const saved = f.files.get(key);
+  const st = saved.state;
+  st.turn = st.players.findIndex((p) => p.seat === 'me');
+  st.phase = 'move'; st.results = [{ n: '개', v: 2 }];
+  st.players.find((p) => p.seat !== 'me' && saved.seats.find((x) => x.id === p.seat).name === '하윤').pos[0] = 'o2';
+  const opt = (await f.ask('room', { roomId: room.id })).room.options.find((o) => o.from === 'home');
+  const before = f.calls.length;
+  await f.ask('move', { roomId: room.id, optId: opt.id });
+  const r = await idle(f.ask, room.id);
+  const sc = f.calls.slice(before).find((q) => q.messages[1].content.includes('잡힌 사람: 하윤'));
+  assert.ok(sc, '잡기 반응 장면');
+  assert.ok(sc.messages[1].content.includes('[지도 — 칸 이름과 길'));
+  assert.ok(r.log.some((l) => l.kind === 'say' && l.text === '아 내 말!'));
 });

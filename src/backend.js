@@ -78,6 +78,7 @@ export function start(api, opts = {}) {
   };
   const running = new Set(); // `${user}:${roomId}` AI 차례 진행 중
   const thinking = new Map(); // `${user}:${roomId}` → seatId | 'table'
+  const pendingReact = new Map(); // `${user}:${roomId}` → 내 차례 사건 글(반응 장면 대기)
   const nickSynced = new Set(); // 내 자리 이름을 닉네임에 맞춘 방
 
   // ── 저장 ──
@@ -321,7 +322,14 @@ ${opts.map((o) => `${o.id} = ${optionLabel(o, names)}`).join('\n')}`,
           if (++guard > 200) break;
           const stop = await serial(`room:${user}:${roomId}`, async () => {
             const room = await loadRoom(roomId, user);
-            if (!room || room.status !== 'open' || room.game !== 'yut' || !room.state || room.state.phase === 'over') return true;
+            if (!room || room.status !== 'open' || room.game !== 'yut' || !room.state) return true;
+            const pr = pendingReact.get(key);
+            if (pr) {
+              pendingReact.delete(key);
+              await tableScene(room, user, settings, pr.task, { maxBeats: pr.max, results: new Set(recentResults(room)) });
+              await saveRoom(room, user); push(user, roomId);
+            }
+            if (room.state.phase === 'over') return true;
             const seat = curSeat(room);
             if (!seat || seat.me) return true;
             const beat = async () => { await saveRoom(room, user); push(user, roomId); await sleep(DELAY); };
@@ -338,12 +346,25 @@ ${opts.map((o) => `${o.id} = ${optionLabel(o, names)}`).join('\n')}`,
       finally { running.delete(key); thinking.delete(key); push(user, roomId); }
     })();
   };
-  // 사용자 차례 뒤: 이겼으면 반응 장면. 아니면 다음 AI 차례의 장면이 최근 기록으로 받아친다.
-  const afterMine = async (room, evs, user, settings) => {
-    if (evs.some((e) => e.type === 'win') && settings.talk !== 'off') {
-      const me = room.seats.find((s) => s.me);
-      await tableScene(room, user, settings, `엔진 기록 — ${me.name}이(가) 이겼다(${evLine(room, evs)}). 다들 성격대로 반응한다.`, { maxBeats: 4, results: new Set(recentResults(room)) });
-    }
+  // 사용자 차례 뒤 반응: 이기면 늘, 잡기·잡히기 직전·나기·윷모는 말 양에 따라. 장면은 진행 루프가 먼저 돌린다(옮기기 응답을 막지 않음).
+  const afterMine = (room, evs, user, settings) => {
+    if (settings.talk === 'off') return;
+    const T = talkOf(settings);
+    const me = room.seats.find((s) => s.me);
+    // 이번 차례에 내가 던진 결과(마지막 다른 사람 기록 뒤부터)
+    const tail = [];
+    for (let i = room.log.length - 1; i >= 0; i--) { const l = room.log[i]; if (l.kind === 'game' && l.seat && l.seat !== me.id) break; if (l.kind === 'game' && l.seat === me.id && l.ev?.type === 'throw') tail.unshift(l.ev.r); }
+    const won = evs.some((e) => e.type === 'win');
+    const cap = evs.filter((e) => e.type === 'capture');
+    const fin = evs.some((e) => e.type === 'move' && e.to === 'END');
+    const lucky = evs.some((e) => e.type === 'move' && (e.r === '윷' || e.r === '모'));
+    const want = won || cap.length ? true : (fin || lucky) ? T.react > 0 && secureRand() < Math.max(0.6, T.react) : T.react >= 1;
+    if (!want) return;
+    const victims = cap.map((e) => seatName(room, e.victim));
+    pendingReact.set(`${user}:${room.id}`, {
+      max: won ? 4 : cap.length ? Math.max(2, T.turn) : Math.min(2, T.turn),
+      task: `엔진 기록 — ${me.name}의 차례: ${tail.length ? `던진 결과 ${tail.join(', ')} / ` : ''}${evLine(room, evs)}.${won ? ` ${me.name}이(가) 이겼다.` : ''}${victims.length ? ` 잡힌 사람: ${victims.join(', ')} — 잡힌 사람은 꼭 반응한다.` : ''}${cap.length && !won ? ` ${me.name}은(는) 잡아서 한 번 더 던진다.` : ''} 이 결과를 그대로 받아 테이블이 성격대로 짧게 반응한다(${me.name}의 말·행동은 쓰지 않는다).`,
+    });
   };
 
   // ── 화면에 보낼 방 ──
@@ -439,7 +460,7 @@ ${opts.map((o) => `${o.id} = ${optionLabel(o, names)}`).join('\n')}`,
         if (!evs) throw new Error('그 수는 둘 수 없어요.');
         logEvents(room, evs);
         const settings = await loadSettings(user);
-        await afterMine(room, evs, user, settings);
+        afterMine(room, evs, user, settings);
         await maybeFlow(room, user, settings);
         await saveRoom(room, user);
         return room;

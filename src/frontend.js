@@ -95,6 +95,7 @@ width:100%;height:100%;display:flex;flex-direction:column;background:var(--tw-bg
 .tw-stage .tw-act{width:100%;max-width:520px;display:flex;flex-direction:column;align-items:stretch;gap:8px}
 .tw-next{font-size:15px;font-weight:700;padding:11px 18px;border-radius:999px}
 .tw-opts{display:flex;flex-direction:column;gap:5px;max-height:170px;overflow:auto}.tw-opts button{text-align:left}
+.tw-rpick{display:flex;gap:6px;align-items:center;justify-content:center;flex-wrap:wrap}
 .tw-wait{display:flex;gap:8px;align-items:center;justify-content:center;color:var(--tw-mu);font-size:13px;padding:8px}
 .tw-banner{position:absolute;left:10%;right:10%;top:41%;text-align:center;background:rgba(20,21,26,.9);color:#fff;font-size:22px;font-weight:800;padding:12px;border-radius:16px;border:2px solid #f2b233;box-shadow:0 14px 40px -12px rgba(0,0,0,.7);animation:twbn .4s cubic-bezier(.2,1.4,.4,1)}
 .tw-banner.win{top:35%;font-size:28px;color:#f2b233}
@@ -449,7 +450,7 @@ export function setup(ctx) {
     if (!r) return el('div', { style: 'padding:16px', class: 'm', text: '불러오는 중…' });
     const W = root.clientWidth || window.innerWidth, H = root.clientHeight || window.innerHeight;
     const rows = W - 432 > 0 ? Math.ceil(r.seats.length / Math.max(1, Math.floor((W - 432) / 190))) : 1;
-    const size = narrow() ? Math.max(240, Math.min(460, W - 24)) : Math.max(260, Math.min(640, W - 400 - 40, H - 60 - rows * 62 - 160));
+    const size = narrow() ? Math.max(240, Math.min(460, W - 24)) : Math.max(260, Math.min(640, W - 400 - 40, H - 60 - rows * 62 - 200));
     const vs = viewState(r);
     return el('div', { class: 'tw-game' }, [
       el('div', { class: 'tw-stage' }, [
@@ -584,9 +585,13 @@ export function setup(ctx) {
       ]));
     }
     if (fx?.kind === 'win') over.push(el('div', { class: 'tw-banner win', text: `🏆 ${seatOf(fx.seat)?.name || ''} 승리!` }));
-    const pick = r.myTurn && r.state?.phase === 'move' && !revealing() && !S.busy ? r.options : [];
+    const pick = r.myTurn && r.state?.phase === 'move' && !revealing() && !S.busy ? pickOpts(r) : [];
     return el('div', { class: 'tw-boardbox', style: `width:${size}px;height:${size}px` }, [board(r, size, st, pick), ...over]);
   }
+  const STEP_TXT = { 빽도: '1칸 뒤로', 도: '1칸', 개: '2칸', 걸: '3칸', 윷: '4칸', 모: '5칸' };
+  const pickResults = (r) => [...new Set((r.options || []).map((o) => o.r))];
+  const pickR = (r) => { const rs = pickResults(r); return rs.includes(S.pickR) ? S.pickR : rs[0]; };
+  const pickOpts = (r) => (r.options || []).filter((o) => o.r === pickR(r));
   function board(r, size, st = r.state, pick = []) {
     const fx = S.fx;
     const svg = sv('svg', { viewBox: '0 0 100 100', width: size, height: size, class: 'tw-board' });
@@ -595,6 +600,8 @@ export function setup(ctx) {
     for (const [n, [x, y]] of Object.entries(YUT_POS)) {
       const big = ['o0', 'o5', 'o10', 'o15', 'c'].includes(n);
       svg.append(sv('circle', { cx: x, cy: y, r: big ? 3.6 : 2.3, fill: big ? '#f6ead0' : '#fbf3df', stroke: '#8a6a3a', 'stroke-width': 0.5 }, [sv('title', { text: nodeName(n) })]));
+      const num = /^o(\d+)$/.exec(n)?.[1];
+      if (num && num !== '0') svg.append(sv('text', { x, y: y + 0.9, 'text-anchor': 'middle', 'font-size': big ? 2.8 : 2.4, fill: '#a3845a', 'pointer-events': 'none', text: num }));
     }
     svg.append(sv('text', { x: 90, y: 97.5, 'text-anchor': 'middle', 'font-size': 3, fill: '#7a5a2a', text: '출발·참먹이' }));
     if (!st) return svg;
@@ -620,17 +627,24 @@ export function setup(ctx) {
       const [x, y] = YUT_POS[fx.at];
       svg.append(sv('circle', { cx: x, cy: y, r: 7, fill: 'none', stroke: '#e8554e', 'stroke-width': 1.2, class: 'tw-ring' }), sv('text', { x, y: y - 8, 'text-anchor': 'middle', 'font-size': 4.2, 'font-weight': 800, fill: '#b3261e', text: fx.text }));
     }
-    // 내 차례: 갈 수 있는 칸을 눌러 고르기
+    // 내 차례: 고른 결과로 갈 길(점선)과 움직일 말(고리)
+    for (const o of pick) {
+      const steps = STEP[o.r] ?? 1;
+      const pts = [o.from === 'home' ? YUT_POS.o0 : YUT_POS[o.from], ...yutPath(o.from, steps).map((n) => YUT_POS[n === 'END' ? 'o0' : n])].filter(Boolean);
+      svg.append(sv('polyline', { points: pts.map((q) => q.join(',')).join(' '), fill: 'none', stroke: '#3b82f6', 'stroke-width': 0.8, 'stroke-dasharray': '1.6 1.2', 'stroke-linecap': 'round', opacity: 0.85, 'pointer-events': 'none' }));
+      if (o.from !== 'home' && YUT_POS[o.from]) svg.append(sv('circle', { cx: YUT_POS[o.from][0], cy: YUT_POS[o.from][1], r: 4.6, fill: 'none', stroke: '#3b82f6', 'stroke-width': 0.7, 'pointer-events': 'none' }));
+    }
+    // 갈 수 있는 칸을 눌러 고르기
     const byTo = new Map();
     for (const o of pick) { const k = o.to === 'END' ? 'END' : o.to; if (!byTo.has(k)) byTo.set(k, []); byTo.get(k).push(o); }
     for (const [to, os] of byTo) {
       const [x, y] = to === 'END' ? [90, 90] : YUT_POS[to];
       const hit = sv('g', { class: 'tw-target' }, [
         sv('circle', { cx: x, cy: y, r: 5.2, fill: 'rgba(59,130,246,.18)', stroke: '#3b82f6', 'stroke-width': 0.9 }),
-        to === 'END' ? sv('text', { x, y: y - 6.5, 'text-anchor': 'middle', 'font-size': 3.6, 'font-weight': 800, fill: '#1d4ed8', text: '남!' }) : null,
+        sv('text', { x, y: y - 6.3, 'text-anchor': 'middle', 'font-size': 3.4, 'font-weight': 800, fill: '#1d4ed8', 'pointer-events': 'none', text: `${to === 'END' ? '남!' : os[0].from === 'home' ? `새 말 ${STEP_TXT[os[0].r]}` : STEP_TXT[os[0].r]}${os.some((o) => o.capture?.length) ? ' · 잡기!' : ''}` }),
         sv('title', { text: os.map((o) => o.label).join('\n') }),
       ]);
-      hit.addEventListener('click', () => { if (os.length === 1) act('move', { roomId: r.id, optId: os[0].id }); else { S.pickTo = to; render(); } });
+      hit.addEventListener('click', () => { if (os.length === 1) { S.pickR = null; act('move', { roomId: r.id, optId: os[0].id }); } else { S.pickTo = to; render(); } });
       svg.append(hit);
     }
     return svg;
@@ -645,8 +659,13 @@ export function setup(ctx) {
       else if (st.phase === 'over') box.append(el('div', { class: 'tw-res', text: '판이 끝났어요 — 「마무리」로 방을 닫으면 기억이 남아요.' }));
       else if (r.myTurn && st.phase === 'throw') box.append(el('button', { class: 'tw-btn pri tw-next', text: S.busy ? '…' : '🎲 윷 던지기', disabled: S.busy, onclick: () => act('throw', { roomId: r.id }) }));
       else if (r.myTurn && st.phase === 'move') {
-        const list = S.pickTo ? r.options.filter((o) => o.to === S.pickTo) : r.options;
-        box.append(el('div', { class: 'm', text: '판에서 파란 칸을 누르거나 아래에서 고르세요.' }), el('div', { class: 'tw-opts' }, list.map((o) => el('button', { class: 'tw-btn', text: o.label, disabled: S.busy, onclick: () => { S.pickTo = null; act('move', { roomId: r.id, optId: o.id }); } }))));
+        const cur = pickR(r);
+        const list = pickOpts(r).filter((o) => !S.pickTo || o.to === S.pickTo);
+        const rs = pickResults(r);
+        box.append(
+          el('div', { class: 'tw-rpick' }, [el('span', { class: 'm', text: rs.length > 1 ? '어느 결과부터 쓸까요?' : '쓸 결과' }), ...rs.map((x) => el('button', { class: `tw-btn ${x === cur ? 'on' : ''}`, text: `${x} · ${STEP_TXT[x] || ''}`, onclick: () => { S.pickR = x; S.pickTo = null; render(); } }))]),
+          el('div', { class: 'm', style: 'text-align:center', text: `「${cur}」은 정확히 ${STEP_TXT[cur]}. 파란 점선 = 말이 가는 길, 파란 칸을 누르거나 아래에서 어느 말을 옮길지 고르세요.` }),
+          el('div', { class: 'tw-opts' }, list.map((o) => el('button', { class: 'tw-btn', text: o.label, disabled: S.busy, onclick: () => { S.pickTo = null; S.pickR = null; act('move', { roomId: r.id, optId: o.id }); } }))));
       } else if (busyAI) box.append(el('div', { class: 'tw-wait' }, [dots(), r.thinking === 'table' ? ' 다들 반응하는 중' : r.thinking ? ` ${r.seats.find((s) => s.id === r.thinking)?.name || ''}이(가) 고민 중` : ` ${cur?.name || ''} 차례`]));
       else box.append(el('button', { class: 'tw-btn pri tw-next', text: `다음 ▶ ${cur?.name || ''} 차례`, disabled: S.busy, onclick: () => act('nudge', { roomId: r.id }) }));
       if (S.closing != null) box.append(el('div', { class: 'tw-card', style: 'margin:0' }, [

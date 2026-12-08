@@ -4,7 +4,7 @@
 <!-- 실제 Lumiverse 없이 화면만 보는 용도. 이 폴더에서 python -m http.server 5179 → http://localhost:5179/test/preview.html -->
 <body style="margin:0;height:100vh;background:#3a3f4b;font-family:system-ui">
 <script type="module">
-const files = new Map();
+const files = new Map(); window.__files = files; // 미리보기에서 판을 직접 맞출 때
 const chats = { chat1: { id: 'chat1', character_id: 'tae', name: '태오의 밤', metadata: { story_group: { on: true, cast: [{ id: 'ha', name: '하윤' }] } } } };
 const messages = { chat1: [{ id: 'a1', role: 'assistant', content: '<state_update>\n시간: 2026-03-14 21:00\n장소: 태오의 자취방\n관계: 태오 → 신우: 오랜 친구\n</state_update>' }] };
 const lines = ['간다!', '아 모 나와라 제발', '흠, 이쪽이 낫겠지', '잡았다 ㅋㅋ', '봐준다 이번만'];

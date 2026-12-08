@@ -310,12 +310,29 @@ export function yutBoardText(st, names) {
   const lines = st.players.map((p, i) => {
     const home = p.pos.filter((x) => x === 'home').length;
     const done = p.pos.filter((x) => x === 'done').length;
-    const on = [...groups(p).entries()].map(([n, ix]) => `${nodeName(n)}${ix.length > 1 ? `×${ix.length}` : ''}(남은 ${toGo(n)}칸)`);
-    return `- ${names[i]}${i === st.turn ? ' ← 지금 차례' : ''}: 대기 ${home} · 남 ${done}${on.length ? ` · 판 위 ${on.join(', ')}` : ''}`;
+    const on = [...groups(p).entries()].map(([n, ix]) => `${nodeName(n)}${ix.length > 1 ? `×${ix.length}(업힘)` : ''}(남은 ${toGo(n)}칸)`);
+    const head = `- ${names[i]}${i === st.turn ? ' ← 지금 차례' : ''}: 대기 ${home} · 남 ${done}${on.length ? ` · 판 위 ${on.join(', ')}` : ''}`;
+    // 말마다 결과별로 닿는 칸(엔진 계산)
+    const reach = [...groups(p).keys()].map((n) => `    ${nodeName(n)} 말: ${reachText(n)}`);
+    return [head, ...reach].join('\n');
   });
-  return [`윷놀이 ${st.round}바퀴째, 말 ${st.pieces}개씩, 각자전. 남은 던짐 결과: ${st.results.map((r) => r.n).join(', ') || '없음'}`, ...lines, ...yutFacts(st, names)].join('\n');
+  return [YUT_MAP, `윷놀이 ${st.round}바퀴째, 말 ${st.pieces}개씩, 각자전. 남은 던짐 결과: ${st.results.map((r) => r.n).join(', ') || '없음'}`, ...lines, ...yutFacts(st, names)].join('\n');
 }
 const STEP_NAME = { '-1': '빽도', 1: '도', 2: '개', 3: '걸', 4: '윷', 5: '모' };
+const spot = (x) => (x === 'END' ? '나감' : x ? nodeName(x) : '못 감');
+// 한 칸에서 결과별로 닿는 곳: "빽도→… 도→… 개→… 걸→… 윷→… 모→…"
+export const reachText = (n) => [-1, 1, 2, 3, 4, 5].filter((v) => !(n === 'home' && v < 0)).map((v) => `${STEP_NAME[v]}→${spot(moveTo(n, v))}`).join(' · ');
+// 전체 지도(엔진 길 그대로)
+const route = (n) => forward(n).map(spot).join(' → ');
+export const YUT_MAP = [
+  '[지도 — 칸 이름과 길, 엔진 그대로]',
+  `바깥 길(출발 = 대기에서): ${route('home')}`,
+  `모(오른쪽 위)에 멈춘 말은 다음에: ${route('o5')}`,
+  `뒷모(왼쪽 위)에 멈춘 말은 다음에: ${route('o10')}`,
+  `방(가운데)에 멈춘 말은 다음에: ${route('c')}`,
+  '멈추지 않고 지나가기만 한 모서리·방은 지름길을 타지 않는다. 빽도는 온 길로 한 칸 뒤.',
+  `대기에서 새 말: ${reachText('home')}`,
+].join('\n');
 // 엔진이 계산한 관계 사실: 남은 거리 합·앞선 순서, 다음 던짐에 누가 누구를 잡을 수 있는지(모델이 셈하지 않게)
 export function yutFacts(st, names) {
   const out = [];
