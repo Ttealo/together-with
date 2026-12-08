@@ -179,6 +179,7 @@ export const YUT_RULES = [
   '상대 말이 있는 칸에 멈추면 그 말을 잡아 대기로 돌려보내고, 잡은 사람은 한 번 더 던진다.',
   '내 말이 있는 칸에 멈추면 업혀서 다음부터 같이 움직인다.',
   '모(오른쪽 위)·뒷모(왼쪽 위)·방(가운데)에 멈춘 말은 다음 이동 때 지름길로 간다. 지름길은 참먹이로 가는 빠른 앞길이다(뒤로 가는 길이 아니다).',
+  '지름길은 모·뒷모·방에 딱 멈춘 말만 탄다. 멈추지 않고 지나가면 바깥 길 그대로다. 찌모(왼쪽 아래)에는 지름길이 없다. 「○ 나오면 지름길」 같은 말은 [판]의 말별 도달 칸(도→… 개→…)에 있는 그대로만 한다.',
   '참먹이(출발점, 오른쪽 아래)에 닿거나 지나가면 그 말은 난다. 내 말을 모두 먼저 내보내면 이긴다.',
   '윷·모를 던지면 결과를 모아 두고 한 번 더 던진 뒤, 모은 결과를 원하는 순서·원하는 말에 나눠 쓴다.',
   '빽도는 판 위 말 하나를 한 칸 뒤로 보낸다. 판 위에 말이 없으면 그 빽도는 버려진다.',
@@ -324,7 +325,7 @@ export function yutBoardText(st, names) {
 }
 // 순위: 남은 거리 합(대기 말 21칸, 난 말 0칸) 적은 순
 export function yutStanding(st, names) {
-  return st.players.map((p, i) => ({ name: names[i], seat: p.seat, total: p.pos.reduce((a, x) => a + toGo(x), 0), stack: [...groups(p).values()].some((g) => g.length > 1), left: p.pos.filter((x) => x !== 'done').map(toGo), onBoard: p.pos.filter((x) => x !== 'home' && x !== 'done').length })).sort((a, b) => a.total - b.total);
+  return st.players.map((p, i) => ({ name: names[i], seat: p.seat, total: p.pos.reduce((a, x) => a + toGo(x), 0), stack: [...groups(p).values()].some((g) => g.length > 1), left: p.pos.filter((x) => x !== 'done').map(toGo), nodes: p.pos.filter((x) => x !== 'home' && x !== 'done'), home: p.pos.includes('home'), onBoard: p.pos.filter((x) => x !== 'home' && x !== 'done').length })).sort((a, b) => a.total - b.total);
 }
 const STEP_NAME = { '-1': '빽도', 1: '도', 2: '개', 3: '걸', 4: '윷', 5: '모' };
 const spot = (x) => (x === 'END' ? '나감' : x ? nodeName(x) : '못 감');
@@ -346,7 +347,8 @@ export function yutFacts(st, names) {
   const out = [];
   const sd = yutStanding(st, names);
   const gap = sd.length > 1 ? sd[1].total - sd[0].total : 0;
-  out.unshift(`지금 순위(엔진 계산, 남은 거리 합이 적을수록 앞섬): ${sd.map((x, k) => `${k + 1}등 ${x.name}(${x.total}칸)`).join(' · ')}${gap > 0 ? ` — 1등 ${sd[0].name}, 2등과 ${gap}칸 차` : ' — 1등 공동'}`);
+  const per = (x) => (x.left.length ? `: 말별 ${x.left.map((v) => (v === 21 ? '대기' : `${v}칸`)).join('·')}` : ': 다 남');
+  out.unshift(`지금 순위(엔진 계산, 말들의 남은 거리 합이 적을수록 앞섬 — 합은 순위용, 한 말이 갈 거리는 말별 칸): ${sd.map((x, k) => `${k + 1}등 ${x.name}(합 ${x.total}칸${per(x)})`).join(' · ')}${gap > 0 ? ` — 1등 ${sd[0].name}, 2등과 합 ${gap}칸 차` : ' — 1등 공동'}`);
   const threats = [];
   st.players.forEach((p, i) => {
     const froms = [...groups(p).keys()];
@@ -378,7 +380,7 @@ export function yutEventText(ev, nameOf) {
   switch (ev.type) {
     case 'throw': return `${n(ev.seat)} 던짐 → ${ev.r}${ev.again ? ' (한 번 더)' : ''}`;
     case 'move': return `${n(ev.seat)} ${ev.r}${ev.saved ? '(남겨 둔 결과)' : ''}: ${ev.from === 'home' ? '새 말' : nodeName(ev.from)}${ev.count > 1 ? ` ${ev.count}개` : ''} → ${ev.to === 'END' ? '남!' : nodeName(ev.to)}${ev.stack ? ' (업음)' : ''}`;
-    case 'capture': return `${josa(n(ev.seat), '이', '가')} ${n(ev.victim)}의 말 ${ev.count}개를 잡음! (한 번 더)`;
+    case 'capture': { const at = ev.at || ev.to; return `${josa(n(ev.seat), '이', '가')} ${at && at !== 'END' ? `${nodeName(at)}의 ` : ''}${n(ev.victim)}의 말 ${ev.count}개를 잡음! (한 번 더)`; }
     case 'wasted': return `${n(ev.seat)} — ${josa(ev.r, '은', '는')} 쓸 곳이 없어 넘어감`;
     case 'turn': return '';
     case 'bonus': return '';
@@ -387,6 +389,35 @@ export function yutEventText(ev, nameOf) {
   }
 }
 
+// 두 글의 글자쌍 겹침(짧은 쪽 기준 0~1)
+export function overlap(a, b) { const x = bigrams(a), y = bigrams(b); if (x.size < 2 || y.size < 2) return 0; let k = 0; for (const t of x) if (y.has(t)) k++; return k / Math.min(x.size, y.size); }
+// 새 흐름 줄 중 이미 있는 흐름(또는 앞의 새 줄)과 거의 같은 것은 뺀다
+export function freshFlow(add, have = [], th = 0.6) {
+  const out = [];
+  for (const l of add) if (![...have, ...out].some((h) => overlap(l, h) >= th)) out.push(l);
+  return out;
+}
+// 4. 자리별 최근 대사에서 자주 쓴 말(말버릇) — 프롬프트에 「이번엔 다른 표현」으로 알린다
+const STOP = new Set(['진짜', '근데', '그냥', '지금', '아직', '이제', '저는', '나는', '제가', '내가', '그거', '이거', '저거', '여기', '거기', '우리', '다들', '아니', '그래', '그럼', '좀', '한번', '이번', '다음', '말', '칸', '판', '차례', '하나', '두', '세', '네', '님', '씨', 'ㅋㅋ', 'ㅋㅋㅋ', 'ㅋㅋㅋㅋ']);
+const stem = (w) => w.replace(/[^가-힣a-zA-Z0-9ㅋㅎ]/g, '').replace(/(에서|으로|에게|한테|까지|부터|이라|이야|이네|은|는|이|가|을|를|도|에|의|로|만|요|야)$/, '');
+export function sayHabits(lines, names = [], { minLines = 3 } = {}) {
+  const words = new Map(), heads = new Map();
+  for (const l of lines) {
+    const seen = new Set();
+    for (const w of `${l.say || ''} ${l.act || ''}`.split(/\s+/)) {
+      const s = stem(w);
+      if (s.length < 2 || STOP.has(s) || names.some((n) => n && (s.includes(n) || n.includes(s))) || /^\d+$/.test(s) || /^[ㅋㅎ]+$/.test(s)) continue;
+      seen.add(s);
+    }
+    for (const s of seen) words.set(s, (words.get(s) || 0) + 1);
+    const h = String(l.say || '').trim().split(/\s+/)[0];
+    if (h && /^(?:[ㅋㅎ]+|[가-힣]{1,3}[,…!]?)$/.test(h)) heads.set(h, (heads.get(h) || 0) + 1);
+  }
+  const out = [...words].filter(([, k]) => k >= minLines).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([w]) => `「${w}」`);
+  const [hw, hk] = [...heads].sort((a, b) => b[1] - a[1])[0] || [];
+  if (hw && hk >= Math.max(minLines, Math.ceil(lines.length * 0.5))) out.push(`줄 첫머리 「${hw}」`);
+  return out;
+}
 // 같은 사람이 최근에 쓴 몸짓과 비슷하면 버린다(글자 두 개씩 묶음 겹침 50% 이상)
 const bigrams = (t) => { const x = String(t || '').replace(/[\s.,!?~…'"()·\-]/g, ''); const b = new Set(); for (let i = 0; i < x.length - 1; i++) b.add(x.slice(i, i + 2)); return b; };
 export function actRepeats(act, recent = []) {
@@ -478,7 +509,7 @@ export function beatFits(b, { nums = null, results = null, standing = null, spea
 // 바람·기도가 결과를 냈다는 말(결과는 무작위 — 운으로만 받는다)
 const WISH_RE = /기도(?:가|발|빨)?\s*(?:진짜\s*|정말\s*)?(?:되|먹히|먹혔|통하|통했|이뤄)|빈\s*대로\s*(?:나왔|됐|되)|말한\s*대로\s*(?:나왔|됐|되)|소원(?:이|대로)\s*(?:이뤄|이루어|됐|되|나왔)|주문(?:이|대로)?\s*(?:먹혔|먹히|통했|됐)|통계로\s*설명이\s*안|(?:원하는|바라는|말하는)\s*대로\s*(?:딱\s*)?나오/;
 const KN = '(\\d+|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)';
-const DIST_RE = new RegExp(`${KN}\\s*칸(?:이면|만\\s*(?:더\\s*)?가면)\\s*(?:되|돼|나가|나|끝)|${KN}\\s*칸\\s*(?:남았|남은|남아|남음)`, 'g');
+const DIST_RE = new RegExp(`${KN}\\s*칸(?:이면|만\\s*(?:더\\s*)?가면)\\s*(?:되|돼|나가|나간|나감|끝)|${KN}\\s*칸\\s*(?:남았|남은|남아|남음)`, 'g');
 const SELF_RE = /(?:^|[\s,."'“(])(?:저는|저도|전|제|나는|나도|난|내|내가|제가)(?=[\s,.]|$|말)/;
 const YOU_RE = /(?:^|[\s,."'“(])(?:너|니|네|넌|당신)(?=[\s,.]|$|말|는|도)/;
 const BOARD_SELF = /판\s*위에\s*(?:나|저|내\s*말|제\s*말)\s*(?:만\s*)?(혼자|하나)/;
@@ -520,8 +551,24 @@ export function standingFits(b, speaker, standing) {
     if (bs[1] === '하나' && me.onBoard !== 1) return false;
     if (bs[1] === '혼자' && standing.some((o) => o.name !== speaker && o.onBoard)) return false;
   }
+  // 지름길: 「저 지름길 위」는 말하는 사람 말이 지름길(모·뒷모 대각선, 방)에 있어야
+  const others = standing.filter((o) => o.name !== speaker && say.includes(o.name));
+  if (ON_SHORT_SELF.test(say) && me.nodes && !me.nodes.some(onShort)) return false; // 주어(저·나)가 붙은 말이라 남 이름이 같이 있어도 자기 얘기
+  // 「개만 나오면 뒷모/지름길」: 그 결과로 그 칸에 닿는 말이 있어야(대상: 이름 하나면 그 사람, 자기 주어면 자기, 아니면 누구든)
+  for (const m of say.matchAll(IF_RES_RE)) {
+    const v = RES_V[m[1]];
+    const goal = SPOT_GOAL[m[2]];
+    const who = others.length === 1 ? others : SELF_RE.test(say) && !others.length ? [me] : standing;
+    const can = who.some((o) => [...(o.nodes || []), ...(o.home ? ['home'] : [])].some((n) => goal.includes(moveTo(n, v))));
+    if (!can) return false;
+  }
   return true;
 }
+const onShort = (n) => n === 'c' || /^[ab]\d$/.test(n);
+const ON_SHORT_SELF = /(?:저|나|제|내|전|난)\s*(?:도\s*|는\s*)?(?:지금\s*)?지름길\s*(?:위|이라|이잖|에\s*있|타는\s*중|타고\s*있)/;
+const RES_V = { 빽도: -1, 도: 1, 개: 2, 걸: 3, 윷: 4, 모: 5 };
+const SPOT_GOAL = { 뒷모: ['o10'], 방: ['c'], 지름길: ['o5', 'o10', 'c'], 모서리: ['o5', 'o10', 'o15'] };
+const IF_RES_RE = /(?<![가-힣])(빽도|도|개|걸|윷|모)\s*(?:만|이|가|라도|만\s*딱)?\s*(?:나오면|뜨면|나와도|던지면)[^.!?\n]{0,15}?(뒷모|지름길|방|모서리)/g;
 // 진행 요구로 읽을 말(「다음」 「던져」 「○○ 차례인데?」 …)
 export const PROCEED_RE = /^\s*(다음|ㄱ+|고고|go\b|던져|던지자|빨리|진행|계속|넘겨|넘어가)|차례(인데|야|잖아|지|다)|(다음|계속)\s*(가|하|진행|ㄱ)/i;
 export const PURE_PROCEED_RE = /^\s*(다음|ㄱ+|고고|go|진행|계속|넘겨|빨리)\s*[!.?~ㄱ]*\s*$/i;
@@ -594,7 +641,7 @@ Reply with ONLY one JSON object:
 {"choice": "<option id if a choice is asked, else empty>", "proceed": <true only if {{me}} is asking to go on with the game, else false>, "beats": [{"who": "<exact name>", "act": "<visible action or expression, Korean, short, optional>", "say": "<what they say out loud, Korean natural speech, 0-2 short sentences, optional>"}]}
 Rules: 1-{{max}} beats, in the order they happen. Only these people may appear in beats: {{names}}. Never write {{me}}'s words, actions or thoughts. Never narrate dice or invent game events; the engine decides those and they are already in the log.
 Game facts are fixed by the engine: follow [고정 규칙] and [판] exactly. When someone mentions a result, a position or a number of steps, it must match [판] and the log; never contradict them, never invent or bend a fixed rule. Tricks and bargaining are allowed only where a rule is marked 자유. Nobody knows the next throw: a prediction or wish by anyone (including {{me}}) is just talk, never treat it as what will happen. For who is ahead, distances and who can capture whom, use only the lines in [판] (the engine computed them); do not count squares yourself. Vary gestures: never repeat an action someone already did in [최근 기록]; most beats need no action at all. Keep each line short; banter, not lectures.`,
-  flow: `Summarize the older part of a game table log into 3-6 short Korean lines: how the game went, who led, notable moments, the mood and jokes between people. Keep names. Output only the lines, each starting with "- ".`,
+  flow: `Summarize the older part of a game table log into 3-6 short Korean lines: how the game went, who led, notable moments, the mood and jokes between people. Keep names. If an already-summarized flow is given, do NOT repeat or re-summarize it: write only what is new in the log to summarize. Output only the lines, each starting with "- ".`,
   close: `A game session at a table has ended. From the table summary and log, write the memory that the people at the table will keep. Output ONLY JSON:
 {"line": "<one Korean line: when-ish, who, game, result, one memorable detail>", "result": "<Korean, who won / how it ended>", "scenes": ["<1-3 memorable moments, Korean, one sentence each>"], "feelings": [{"name": "<person>", "text": "<how they feel after the game, toward whom, Korean, one sentence>"}], "hooks": ["<0-2 things that may come up later: rematch promise, a bet, a teasing point>"]}
 Base everything on the log. Do not invent events.`,

@@ -111,7 +111,7 @@ test('판 사실: 앞선 순서와 잡을 수 있는 거리는 엔진이 계산'
   const st = newYut([{ id: 'a' }, { id: 'b' }], 2);
   st.players[0].pos = ['o6', 'o6']; st.players[1].pos = ['o2', 'home'];
   const f = yutFacts(st, ['시르', '모카']).join('\n');
-  assert.ok(f.includes('1등 시르(28칸) · 2등 모카(39칸) — 1등 시르, 2등과 11칸 차'));
+  assert.ok(f.includes('1등 시르(합 28칸: 말별 14칸·14칸) · 2등 모카(합 39칸: 말별 18칸·대기) — 1등 시르, 2등과 합 11칸 차'), f.split('\n')[0]);
   assert.match(f, /모카: 바깥 2번째 칸 말이 윷\(4칸\)면 시르의 바깥 6번째 칸 말을 잡음/);
   assert.ok(!/시르: 대기/.test(f), '대기 말 없는 사람은 새 말 줄 없음');
 });
@@ -233,4 +233,61 @@ test('반응·잡담 장면을 기다리는 동안에도 내가 바로 던지고
   await chat;
   const r = await idle(f.ask, room.id);
   assert.ok(r.log.filter((l) => l.kind === 'say' && l.text === '아 내 말!').length >= 1);
+});
+
+// 0.7.0: 기록점검_2026-12-09 §6 — 실제 기록 사례
+import { freshFlow, sayHabits } from '../src/core.js';
+test('잡기 글에 잡힌 칸', () => {
+  assert.equal(yutEventText({ type: 'capture', seat: 'a', victim: 'b', count: 1, at: 'o2' }, (x) => ({ a: '시르', b: '두부' })[x]), '시르가 바깥 2번째 칸의 두부의 말 1개를 잡음! (한 번 더)');
+});
+test('지름길·「○ 나오면 뒷모」 대사 검사(실제 기록 사례)', () => {
+  const st = newYut([{ id: 'me' }, { id: 'mo' }, { id: 'du' }, { id: 'co' }], 4);
+  st.players[0].pos = ['o18', 'o18', 'home', 'home'];
+  st.players[1].pos = ['done', 'done', 'home', 'home'];
+  st.players[2].pos = ['o9', 'done', 'home', 'home'];
+  st.players[3].pos = ['done', 'o2', 'home', 'home'];
+  let sd = yutStanding(st, ['시르', '모카', '두부', '콜백']);
+  assert.equal(standingFits({ say: '아 근데 거기 딱 모서리 앞이잖아요. 다음에 개만 나오면 뒷모로 지름길 타시는 거예요? ㅋㅋ' }, '모카', sd), false, '바깥 9번째 칸 + 개 = 11번째 칸');
+  assert.equal(standingFits({ say: '다음에 도만 나오면 뒷모로 지름길 타시는 거예요?' }, '모카', sd), true);
+  st.players[1].pos = ['done', 'done', 'b1', 'b1']; st.players[2].pos = ['o15', 'done', 'home', 'home'];
+  sd = yutStanding(st, ['시르', '모카', '두부', '콜백']);
+  assert.equal(standingFits({ say: 'ㅎ 저도 지름길이라 같이 못 가는데요. 시르 님 혼자 외롭겠네요.' }, '두부', sd), false, '찌모는 지름길 아님(남 이름이 있어도)');
+  assert.equal(standingFits({ say: '2칸이면 나쁘지 않아요. 저는 아직 하나도 못 꺼냈는데 ㅎ' }, '두부', sd), true, '「나쁘지」는 「나가다」 아님');
+  assert.equal(standingFits({ say: '잡아 봐요 ㅋㅋㅋ 저 지름길 위인데 누가 여기까지 와요.' }, '모카', sd), true);
+  assert.ok(YUT_RULES.some((x) => x.includes('찌모(왼쪽 아래)에는 지름길이 없다')));
+});
+test('흐름 중복 빼기·말버릇 찾기', () => {
+  const have = ['- 윷놀이는 백연희→모카→두부→콜백 순서의 각자전으로 시작됐다.', '- 시르가 “개가 되어라”고 빌자 콜백이 실제로 개를 던져 두부 말 2개를 잡았다.'];
+  const add = ['- 윷놀이는 백연희→모카→두부→콜백 순서의 각자전으로 시작됐고, 백연희가 첫 판 빽도를 못 썼다.', '- 시르가 “개가 되어라”고 빌리자 콜백이 실제로 개를 던져 두부 말 2개를 잡아 분위기가 터졌다.', '- 모카가 걸로 앞서 나가며 2등과 11칸 차라고 호언했다.'];
+  assert.deepEqual(freshFlow(add, have), ['- 모카가 걸로 앞서 나가며 2등과 11칸 차라고 호언했다.']);
+  const co = [
+    { say: '야, 내 말 대기로 돌아왔잖아. 이제 대기석이 내 집이네, 집들이라도 해야 하나.', act: '헤드셋을 벗어 목에 걸치며' },
+    { say: '나 아직 대기석에서 이불 깔고 있는데', act: '' },
+    { say: '야, 나 대기석 이불 아직 안 갰는데 저쪽은 벌써 두 명 나갔어.', act: '헤드셋을 만지작거린다' },
+    { say: '나 방금 대기석 이불 갰는데 또 펴야 되잖아.', act: '헤드셋 마이크를 당긴다' },
+  ];
+  const h = sayHabits(co, ['시르', '모카', '두부', '콜백']);
+  assert.ok(h.includes('「대기석」') && h.includes('「이불」') && h.includes('「헤드셋」'), h.join());
+  const du = ['ㅎ 좋은 자리 가셨네요.', 'ㅎ 한 칸도 전진이죠.', 'ㅎ 저는 두 분 다 응원합니다.', '새로 꺼내면 또 한 칸씩이니까요.'].map((say) => ({ say }));
+  assert.ok(sayHabits(du).includes('줄 첫머리 「ㅎ」'));
+});
+test('잡힌 사람의 남은 말이 반응 과제에 들어가고, 버린 대사는 방 파일에 남는다', async () => {
+  const f = host((req) => JSON.stringify({ beats: [{ who: '하윤', say: '아 내 말!' }, { who: '태오', say: '99칸 남았다' }] }));
+  start(f.api, { delay: 0 });
+  await f.ask('saveSettings', { settings: { talk: 'less', autoRun: 'step' } });
+  const { room } = await f.ask('open', { chatId: 'chat1', game: 'yut', seats: ['tae', 'ha'], pieces: 2 });
+  const key = [...f.files.keys()].find((k) => k.includes(room.id));
+  const saved = f.files.get(key);
+  const st = saved.state;
+  st.turn = st.players.findIndex((p) => p.seat === 'me');
+  st.phase = 'move'; st.results = [{ n: '개', v: 2 }];
+  const ha = st.players.find((p) => p.seat !== 'me' && saved.seats.find((x) => x.id === p.seat).name === '하윤');
+  ha.pos[0] = 'o2'; ha.pos[1] = 'o13';
+  const opt = (await f.ask('room', { roomId: room.id })).room.options.find((o) => o.from === 'home');
+  const before = f.calls.length;
+  await f.ask('move', { roomId: room.id, optId: opt.id });
+  await idle(f.ask, room.id);
+  const sc = f.calls.slice(before).find((q) => q.messages[1].content.includes('잡힌 사람: 하윤'));
+  assert.ok(sc.messages[1].content.includes('하윤 — 잡힌 것: 바깥 2번째 칸 말 1개(18칸 남았던 말) → 대기로. 판에 남은 하윤의 말: 바깥 13번째 칸(남은 7칸)'));
+  assert.ok(f.files.get(key).dropped?.some((d) => d.say === '99칸 남았다'));
 });

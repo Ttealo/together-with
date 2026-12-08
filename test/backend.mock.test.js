@@ -97,7 +97,8 @@ test('방 열기 → 한 판 끝까지 → 마무리 → 본편 주입 → 기�
   }
   assert.equal(r.state.phase, 'over');
   assert.ok(cnt.nudges > 0, '한 사람씩 멈추고 「다음」으로 넘어감');
-  assert.ok(r.log.some((l) => l.kind === 'say' && l.text === '간다!' && l.act === '윷가락을 만지작거린다'), 'AI가 고르며 행동·한마디');
+  const fullLog = [...f.files.entries()].find(([k]) => k.includes(room.id))[1].log; // 화면용 r.log는 최근 200줄뿐
+  assert.ok(fullLog.some((l) => l.kind === 'say' && l.text === '간다!' && l.act === '윷가락을 만지작거린다'), 'AI가 고르며 행동·한마디');
   assert.ok(!r.log.some((l) => (l.text || '').includes('사용자 대사')), '사용자 자리 대사는 버림');
   assert.ok(r.log.some((l) => l.kind === 'game' && l.snap?.pos), '판 기록에 그때 상태');
   // 잡담: 테이블 전체가 한 장면으로(서로 주고받음), 모델 1회
