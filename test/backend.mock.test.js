@@ -103,7 +103,7 @@ test('방 열기 → 한 판 끝까지 → 마무리 → 본편 주입 → 기�
   // 잡담: 테이블 전체가 한 장면으로(서로 주고받음), 모델 1회
   const before = f.calls.length;
   const c = await f.ask('chat', { roomId: room.id, text: '태오 너 왜 이렇게 잘해' });
-  assert.equal(f.calls.length, before + 1);
+  assert.equal(f.calls.slice(before).filter((q) => q.messages[0].content.startsWith('You play')).length, 1, '장면은 모델 1회(흐름 정리는 따로)');
   const tail = c.room.log.slice(-4);
   assert.equal(tail[0].kind, 'chat');
   assert.deepEqual(tail.slice(1).map((l) => l.text), ['아 진짜?', '태오 오빠 또 시작이다', '뭐가 또야']);

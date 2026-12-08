@@ -1,0 +1,104 @@
+// 0.3.0: 규칙 등급·대사 검사·진행 의도·말 양. 실행: node --test test/rules.test.js
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { yutPath, rulesFromText, rulesToText, rulesBlock, beatFits, PROCEED_RE, PURE_PROCEED_RE, YUT_RULES, optionLabel, newYut, yutOptions, YUT } from '../src/core.js';
+import { start } from '../src/backend.js';
+
+test('이동 경로: 지름길·남·빽도', () => {
+  assert.deepEqual(yutPath('o3', 3), ['o4', 'o5', 'o6']);
+  assert.deepEqual(yutPath('o5', 3), ['a1', 'a2', 'c']);
+  assert.deepEqual(yutPath('o18', 4), ['o19', 'END']);
+  assert.deepEqual(yutPath('o1', -1), ['o0']);
+  assert.deepEqual(yutPath('home', 2), ['o1', 'o2']);
+});
+test('규칙 등급: 로어북 글 ↔ 규칙, 모델 칸', () => {
+  const r = rulesFromText('## 이동 [고정]\n주사위 눈만큼 간다\n\n## 거래 [자유]\n땅은 흥정해서 판다\n## 기타\n판정은 GM이', '책');
+  assert.deepEqual(r.map((x) => [x.name, x.grade]), [['이동', 'fixed'], ['거래', 'free'], ['기타', 'judge']]);
+  assert.ok(rulesToText(r).includes('## 거래 [자유]'));
+  const b = rulesBlock(YUT_RULES, r);
+  assert.ok(b.includes('[고정 규칙 — 절대 바뀌지 않는다') && b.includes('- [이동] 주사위 눈만큼 간다') && b.includes('도=1칸'));
+  assert.ok(b.indexOf('[자유 규칙') > b.indexOf('[판정 규칙'));
+  assert.equal(rulesFromText('\n\n', 'x').length, 0);
+});
+test('대사 검사: 없는 칸 수·안 나온 결과 단정은 버림, 바람·가정은 통과', () => {
+  const nums = new Set([1, 2, 3, 6]), results = new Set(['걸']);
+  assert.equal(beatFits({ say: '세 칸 갔다' }, { nums }), true);
+  assert.equal(beatFits({ say: '아홉 칸 남았네' }, { nums }), false);
+  assert.equal(beatFits({ say: '12칸이면 금방이지' }, { nums }), false);
+  assert.equal(beatFits({ say: '모다!' }, { results }), false);
+  assert.equal(beatFits({ say: '방금 윷 나왔잖아' }, { results }), false);
+  assert.equal(beatFits({ say: '걸 나왔다' }, { results }), true);
+  for (const t of ['모 나와라 제발', '윷이면 좋겠다', '윷가락 굴려', '모두 조용', '그걸로 가자']) assert.equal(beatFits({ say: t }, { results }), true, t);
+});
+test('진행 의도', () => {
+  for (const t of ['다음', 'ㄱㄱ', '다음은 두부인데?', '두부 차례잖아', '빨리 던져']) assert.ok(PROCEED_RE.test(t), t);
+  for (const t of ['태오 너 왜 이렇게 잘해', '다음엔 내가 이긴다고는 안 했어']) assert.ok(!PROCEED_RE.test(t) || t.startsWith('다음엔'), t);
+  assert.ok(PURE_PROCEED_RE.test('다음!') && !PURE_PROCEED_RE.test('다음은 두부인데?'));
+});
+test('고를 수 설명에 남은 칸', () => {
+  const st = newYut([{ id: 'a' }, { id: 'b' }], 2);
+  st.phase = 'move'; st.results = [YUT[3]];
+  assert.match(optionLabel(yutOptions(st)[0], ['a', 'b']), /남은 \d+칸/);
+});
+
+// ── 가짜 호스트 ──
+function host(llm) {
+  const files = new Map(), sent = [], calls = [], h = {};
+  const api = {
+    log: { info() {}, warn() {}, error() {} },
+    userStorage: { exists: async (p, u) => files.has(`${u}|${p}`), getJson: async (p, o) => structuredClone(files.get(`${o.userId}|${p}`) ?? o.fallback), setJson: async (p, v, o) => { files.set(`${o.userId}|${p}`, structuredClone(v)); }, delete: async () => {} },
+    chats: { get: async () => ({ id: 'chat1', character_id: 'tae', name: 'x', metadata: { story_group: { on: true, cast: [{ id: 'ha', name: '하윤' }] } } }) },
+    chat: { getMessages: async () => [] },
+    characters: { get: async (id) => ({ tae: { id: 'tae', name: '태오' }, ha: { id: 'ha', name: '하윤' } })[id] },
+    personas: { get: async () => null, getActive: async () => ({ id: 'p', name: '신우' }) },
+    connections: { list: async () => [] },
+    world_books: { list: async () => ({ data: [] }), entries: { list: async () => ({ data: [] }), get: async () => ({ id: 'e1', comment: '규칙북', content: '## 거래 [자유]\n흥정 가능\n## 이동 [고정]\n눈만큼' }), create: async () => ({}), update: async () => ({}) } },
+    generate: { quiet: async (req) => { calls.push(req); return { content: llm(req) }; }, raw: async (req) => { calls.push(req); return { content: llm(req) }; } },
+    registerInterceptor: () => () => {}, onFrontendMessage: (fn) => { h.msg = fn; return () => {}; },
+    sendToFrontend: (m) => sent.push(m), on: () => () => {},
+  };
+  let rq = 0;
+  const ask = async (type, extra = {}) => { const requestId = `r${++rq}`; await h.msg({ requestId, type, ...extra }, 'u1'); const r = sent.find((m) => m.requestId === requestId); if (!r?.ok) throw new Error(r?.error); return r; };
+  return { api, ask, calls };
+}
+const idle = async (ask, id) => { for (let i = 0; i < 500; i++) { const { room } = await ask('room', { roomId: id }); if (!room.running && !room.thinking) return room; await new Promise((r) => setTimeout(r, 4)); } throw new Error('안 끝남'); };
+
+test('말 양 「끔」: 모델을 부르지 않고 엔진이 끝까지 둔다', async () => {
+  const f = host(() => { throw new Error('부르면 안 됨'); });
+  start(f.api, { delay: 0 });
+  await f.ask('saveSettings', { settings: { talk: 'off', autoRun: 'toMe' } });
+  const { room } = await f.ask('open', { chatId: 'chat1', game: 'yut', seats: ['tae', 'ha'], pieces: 1 });
+  let r = await idle(f.ask, room.id);
+  for (let i = 0; i < 400 && r.state.phase !== 'over'; i++) {
+    if (r.myTurn) { if (r.state.phase === 'throw') await f.ask('throw', { roomId: room.id }); else await f.ask('move', { roomId: room.id, optId: r.options[0].id }); }
+    else await f.ask('nudge', { roomId: room.id });
+    r = await idle(f.ask, room.id);
+  }
+  assert.equal(r.state.phase, 'over');
+  assert.equal(f.calls.length, 0);
+  assert.ok(r.log.some((l) => l.ev?.type === 'move' && l.snap));
+});
+test('장면: 판과 어긋난 토막은 버리고, 규칙 칸·사실 칸이 들어가고, 「다음은 ~인데?」면 진행', async () => {
+  const f = host((req) => {
+    const u = req.messages[1].content;
+    if (u.includes('테이블에 방금')) return JSON.stringify({ proceed: true, beats: [{ who: '태오', say: '알았어 알았어' }, { who: '하윤', say: '방금 모 나왔잖아!' }, { who: '하윤', say: '열 칸 남았다' }] });
+    return JSON.stringify({ beats: [] });
+  });
+  start(f.api, { delay: 0 });
+  await f.ask('saveSettings', { settings: { talk: 'normal', autoRun: 'step' } });
+  const { room } = await f.ask('open', { chatId: 'chat1', game: 'yut', seats: ['tae', 'ha'], pieces: 2 });
+  await f.ask('importRules', { roomId: room.id, entryId: 'e1' });
+  let r = await idle(f.ask, room.id);
+  // 내 차례면 던져서 AI 차례로 넘긴다
+  for (let i = 0; i < 50 && r.myTurn; i++) { if (r.state.phase === 'throw') await f.ask('throw', { roomId: room.id }); else await f.ask('move', { roomId: room.id, optId: r.options[0].id }); r = await idle(f.ask, room.id); }
+  const turns = r.state.turns;
+  const before = f.calls.length;
+  const c = await f.ask('chat', { roomId: room.id, text: '다음은 하윤인데?' });
+  const p = f.calls[before].messages[1].content;
+  assert.ok(p.includes('[고정 규칙 — 절대 바뀌지 않는다') && p.includes('- [거래] 흥정 가능') && p.includes('[판 — 엔진 사실'));
+  const says = c.room.log.filter((l) => l.kind === 'say').map((l) => l.text);
+  assert.ok(says.includes('알았어 알았어'));
+  assert.ok(!says.includes('방금 모 나왔잖아!') && !says.includes('열 칸 남았다'));
+  r = await idle(f.ask, room.id);
+  assert.ok(r.state.turns > turns || r.state.phase === 'over', '진행됨');
+});

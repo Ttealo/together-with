@@ -166,6 +166,23 @@ export const YUT_POS = (() => {
 })();
 export const nodeName = (n) => ({ o0: '참먹이', o5: '모(오른쪽 위)', o10: '뒷모(왼쪽 위)', o15: '찌모(왼쪽 아래)', c: '방(가운데)', home: '대기', done: '났음' }[n] || (n?.[0] === 'o' ? `바깥 ${n.slice(1)}번째 칸` : n?.[0] === 'a' ? `모 지름길 ${n.slice(1)}` : n?.[0] === 'b' ? `뒷모 지름길 ${n.slice(1)}` : String(n)));
 
+// 이동 경로(연출용): 지나가는 칸들. 나면 마지막이 'END'.
+export function yutPath(from, v) {
+  if (v < 0) { const b = moveTo(from, v); return b ? [b] : []; }
+  const out = forward(from).slice(0, v);
+  const e = out.indexOf('END');
+  return e >= 0 ? out.slice(0, e + 1) : out;
+}
+// 윷 고정 규칙(엔진이 그대로 돌리는 것). 모델에게 [고정 규칙]으로 들어간다.
+export const YUT_RULES = [
+  '던지기 결과는 엔진이 정한다: 도=1칸, 개=2칸, 걸=3칸, 윷=4칸(한 번 더 던짐), 모=5칸(한 번 더 던짐), 빽도=1칸 뒤로.',
+  '상대 말이 있는 칸에 멈추면 그 말을 잡아 대기로 돌려보내고, 잡은 사람은 한 번 더 던진다.',
+  '내 말이 있는 칸에 멈추면 업혀서 다음부터 같이 움직인다.',
+  '모(오른쪽 위)·뒷모(왼쪽 위)·방(가운데)에 멈춘 말은 다음 이동 때 지름길로 간다. 지름길은 참먹이로 가는 빠른 앞길이다(뒤로 가는 길이 아니다).',
+  '참먹이(출발점, 오른쪽 아래)에 닿거나 지나가면 그 말은 난다. 내 말을 모두 먼저 내보내면 이긴다.',
+  '말이 어디로 가는지, 누가 잡혔는지, 누가 이겼는지는 엔진 기록과 [판]이 전부다. 아무도 말로 바꿀 수 없다.',
+];
+
 // 윷가락 네 개: 배(평평한 면)가 나올 확률 0.6, 한 가락에 빽도 표시
 export function throwSticks(rand = Math.random) {
   const flats = [0, 1, 2, 3].map(() => rand() < 0.6);
@@ -208,7 +225,7 @@ export function yutOptions(st) {
 }
 export function optionLabel(o, names = []) {
   const who = o.from === 'home' ? '새 말' : `${nodeName(o.from)}의 말${o.count > 1 ? ` ${o.count}개(업힘)` : ''}`;
-  const where = o.finish ? '→ 남!' : `→ ${nodeName(o.to)}`;
+  const where = o.finish ? '→ 남!' : `→ ${nodeName(o.to)} (그 뒤 남은 ${toGo(o.to)}칸)`;
   const extra = [o.capture.length ? `잡음: ${o.capture.map((i) => names[i] || `상대${i + 1}`).join('·')}` : '', o.stack ? '업기' : ''].filter(Boolean).join(', ');
   return `[${o.r}] ${who} ${where}${extra ? ` (${extra})` : ''}`;
 }
@@ -327,6 +344,54 @@ export function trackersToText(list, seatName = (s) => s) {
 export const visibleTrackers = (list, seatId, gm = false) => (list || []).filter((t) => t.scope === 'all' || (t.scope === 'seat' && t.seat === seatId) || (t.scope === 'hidden' && gm));
 
 // ══════════ 방 ══════════
+// ══════════ 규칙 등급 (PLAN 16-4) ══════════
+// 고정 = 엔진이 정하고 절대 안 바뀜 / 판정 = 엔진 결과 안에서 해석 / 자유 = 말로 흥정·설득 가능.
+// 로어북 형식: 「## 이름 [고정|판정|자유]」 다음 줄부터 본문. 표시가 없으면 판정.
+export const RULE_GRADES = { 고정: 'fixed', 판정: 'judge', 자유: 'free' };
+export const GRADE_LABEL = { fixed: '고정', judge: '판정', free: '자유' };
+export function cleanRule(r = {}) {
+  return { id: str(r.id, 40) || rid('u'), name: str(r.name, 80).trim() || '규칙', grade: ['fixed', 'judge', 'free'].includes(r.grade) ? r.grade : 'judge', text: str(r.text, 4000).trim() };
+}
+export function rulesFromText(text, fallbackName = '규칙') {
+  const out = [];
+  let cur = null;
+  for (const ln of String(text || '').split(/\r?\n/)) {
+    const m = /^##\s*(.+?)\s*(?:\[(고정|판정|자유)\])?\s*$/.exec(ln);
+    if (m) { cur = { name: m[1], grade: RULE_GRADES[m[2]] || 'judge', text: '' }; out.push(cur); continue; }
+    if (!cur) { cur = { name: fallbackName, grade: 'judge', text: '' }; out.push(cur); }
+    cur.text += `${cur.text ? '\n' : ''}${ln}`;
+  }
+  return out.map(cleanRule).filter((r) => r.text);
+}
+export const rulesToText = (list) => (list || []).map((r) => `## ${r.name} [${GRADE_LABEL[r.grade] || '판정'}]\n${r.text}`).join('\n\n');
+// 모델에게 넣는 규칙 칸. builtin = 엔진 고정 규칙(문장 배열)
+export function rulesBlock(builtin = [], rules = []) {
+  const pick = (g) => rules.filter((r) => r.grade === g).map((r) => `- [${r.name}] ${r.text}`);
+  const fixed = [...builtin.map((x) => `- ${x}`), ...pick('fixed')];
+  const judge = pick('judge'), free = pick('free');
+  return [
+    fixed.length ? `[고정 규칙 — 절대 바뀌지 않는다. 결과는 엔진 기록만 믿는다. 말로 바꾸거나 새 규칙을 지어내지 않는다]\n${fixed.join('\n')}` : '',
+    judge.length ? `[판정 규칙 — 엔진이 낸 결과 안에서만 해석한다]\n${judge.join('\n')}` : '',
+    free.length ? `[자유 규칙 — 말로 흥정·설득·잔꾀가 가능한 부분]\n${free.join('\n')}` : '',
+  ].filter(Boolean).join('\n\n');
+}
+// 대사 검사: 사실에 없는 칸 수, 이번에 안 나온 윷 결과 이름을 말하면 그 토막을 버린다
+const KNUM = { 한: 1, 두: 2, 세: 3, 네: 4, 다섯: 5, 여섯: 6, 일곱: 7, 여덟: 8, 아홉: 9, 열: 10 };
+const RES_RE = /(^|[\s"'“‘(,.!?~])(빽도|걸|윷|모)(?=\s*(?:나왔|나온|떴|뜬|이네|이다|이야|이었|였|다(?:[!.~?\s]|$)|네(?:[!.~?\s]|$)|야(?:[!.~?\s]|$)|!))/g; // 「걸 나왔다」「모다!」 같은 단정만(바람·가정은 통과)
+export const numsIn = (text) => new Set([...String(text || '').matchAll(/\d+/g)].map((m) => Number(m[0])));
+export function beatFits(b, { nums = null, results = null } = {}) {
+  const t = `${b?.act || ''} ${b?.say || ''}`;
+  if (nums) {
+    for (const m of t.matchAll(/(\d+)\s*칸/g)) if (!nums.has(Number(m[1]))) return false;
+    for (const m of t.matchAll(/(한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*칸/g)) if (!nums.has(KNUM[m[1]])) return false;
+  }
+  if (results) for (const m of t.matchAll(RES_RE)) if (!results.has(m[2])) return false;
+  return true;
+}
+// 진행 요구로 읽을 말(「다음」 「던져」 「○○ 차례인데?」 …)
+export const PROCEED_RE = /^\s*(다음|ㄱ+|고고|go\b|던져|던지자|빨리|진행|계속|넘겨|넘어가)|차례(인데|야|잖아|지|다)|(다음|계속)\s*(가|하|진행|ㄱ)/i;
+export const PURE_PROCEED_RE = /^\s*(다음|ㄱ+|고고|go|진행|계속|넘겨|빨리)\s*[!.?~ㄱ]*\s*$/i;
+
 export const GAMES = {
   yut: { name: '윷놀이', kind: 'A', ready: true, min: 2, max: 4 },
   estate: { name: '땅따먹기(부동산·행운 주사위)', kind: 'A', ready: false },
@@ -392,8 +457,9 @@ export const PROMPTS = {
   table: `You play the people sitting at a casual game table with {{me}} (the user), playing {{game}}. This happens outside the main story but it is real: each person is the same person as in their card (personality, speech style, relationships, what they know).
 Write the next short moment at the table as a sequence of beats, like a slow scene in a story. Each person acts and talks in their own way (competitive, careless, petty, generous, showing off, teasing, quiet), and they react to {{me}} AND to each other: banter, side remarks, rivalry, inside jokes. Not everyone must speak; choose who would naturally react, and let one remark set off another.
 Reply with ONLY one JSON object:
-{"choice": "<option id if a choice is asked, else empty>", "beats": [{"who": "<exact name>", "act": "<visible action or expression, Korean, short, optional>", "say": "<what they say out loud, Korean natural speech, 0-2 short sentences, optional>"}]}
-Rules: 1-{{max}} beats, in the order they happen. Only these people may appear in beats: {{names}}. Never write {{me}}'s words, actions or thoughts. Never narrate dice or invent game events; the engine decides those and they are already in the log.`,
+{"choice": "<option id if a choice is asked, else empty>", "proceed": <true only if {{me}} is asking to go on with the game, else false>, "beats": [{"who": "<exact name>", "act": "<visible action or expression, Korean, short, optional>", "say": "<what they say out loud, Korean natural speech, 0-2 short sentences, optional>"}]}
+Rules: 1-{{max}} beats, in the order they happen. Only these people may appear in beats: {{names}}. Never write {{me}}'s words, actions or thoughts. Never narrate dice or invent game events; the engine decides those and they are already in the log.
+Game facts are fixed by the engine: follow [고정 규칙] and [판] exactly. When someone mentions a result, a position or a number of steps, it must match [판] and the log; never contradict them, never invent or bend a fixed rule. Tricks and bargaining are allowed only where a rule is marked 자유. Keep each line short; banter, not lectures.`,
   flow: `Summarize the older part of a game table log into 3-6 short Korean lines: how the game went, who led, notable moments, the mood and jokes between people. Keep names. Output only the lines, each starting with "- ".`,
   close: `A game session at a table has ended. From the table summary and log, write the memory that the people at the table will keep. Output ONLY JSON:
 {"line": "<one Korean line: when-ish, who, game, result, one memorable detail>", "result": "<Korean, who won / how it ended>", "scenes": ["<1-3 memorable moments, Korean, one sentence each>"], "feelings": [{"name": "<person>", "text": "<how they feel after the game, toward whom, Korean, one sentence>"}], "hooks": ["<0-2 things that may come up later: rematch promise, a bet, a teasing point>"]}
@@ -401,7 +467,7 @@ Base everything on the log. Do not invent events.`,
 };
 const fill = (t, vars) => t.replace(/\{\{(\w+)\}\}/g, (_, k) => (vars[k] ?? ''));
 // 테이블 장면: AI 자리 모두를 한 번에 굴린다. cast = [{ seat, card, past: [], trackers: [] }]
-export function buildTableMessages({ room, cast, me = '', meNote = '', rel = '', board = '', task, recent = 24, trackers = [], maxBeats = 5 }) {
+export function buildTableMessages({ room, cast, me = '', meNote = '', rel = '', board = '', task, recent = 24, trackers = [], maxBeats = 5, rules = '' }) {
   const names = cast.map((c) => c.seat.name);
   const sys = fill(PROMPTS.table, { me: me || '나', game: GAMES[room.game]?.name || room.game, names: names.join(', '), max: String(maxBeats) });
   const log = room.log.slice(-recent).map((l) => logLine(room, l)).filter(Boolean);
@@ -419,7 +485,8 @@ export function buildTableMessages({ room, cast, me = '', meNote = '', rel = '',
     room.flow.length ? `[앞부분 흐름]${NL}${room.flow.join(NL)}` : '',
     log.length ? `[최근 기록]${NL}${log.join(NL)}` : '',
     trackers.length ? `[트래커]${NL}${trackers.map((t) => `${t.name}: ${t.value}`).join(NL)}` : '',
-    board ? `[판]${NL}${board}` : '',
+    rules || '',
+    board ? `[판 — 엔진 사실, 이것만 믿는다]${NL}${board}` : '',
     `[지금]${NL}${task}`,
   ].filter(Boolean).join(NL + NL);
   return [{ role: 'system', content: sys }, { role: 'user', content: u }];
@@ -528,6 +595,26 @@ const CSS = `
 .tw-res{font-size:13px;color:#cfd2da}.tw-chip{display:inline-block;background:#3b3f4b;border-radius:6px;padding:1px 7px;margin:0 3px 0 0}
 .tw-big{font-size:30px;font-weight:800;fill:#7a2e14}
 .tw-tr{border:1px solid #2f3139;border-radius:8px;padding:6px;margin:0 0 6px}.tw-tr textarea{width:100%;min-height:54px}
+.tw-left{justify-content:flex-start}.tw-boardbox{position:relative}
+.tw-evline{min-height:22px;font-size:13px;color:#cfd2da;text-align:center;max-width:460px}
+.tw-left .tw-act{border-top:0;width:100%;max-width:460px;padding:0}
+.tw-banner{position:absolute;left:8%;right:8%;top:40%;text-align:center;background:rgba(23,24,28,.88);color:#fff;font-size:22px;font-weight:800;padding:12px;border-radius:12px;border:2px solid #f2b233;animation:twin .35s ease}
+.tw-banner.win{top:34%;font-size:28px;color:#f2b233}
+.tw-sticks{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:rgba(23,24,28,.86);border-radius:14px;padding:12px 16px;text-align:center}
+.tw-sticks .row{display:flex;gap:9px;justify-content:center}
+.tw-sticks .st{width:14px;height:70px;border-radius:7px;background:#d9b77c;border:2px solid #8a6a3a;display:inline-block}
+.tw-sticks.roll .st{animation:twroll .32s linear infinite}
+.tw-sticks .st.flat{background:#f6ead0}.tw-sticks .st.round{background:#9b6b32}.tw-sticks .st.back{background:#f6ead0;box-shadow:inset 0 0 0 3px #e8554e}
+.tw-sticks .res{margin-top:8px;color:#fff}.tw-sticks .res b{font-size:30px;display:block}.tw-sticks .res small{color:#f2b233;font-size:13px}
+@keyframes twroll{0%{transform:rotateX(0) translateY(0)}50%{transform:rotateX(180deg) translateY(-10px)}100%{transform:rotateX(360deg) translateY(0)}}
+.tw-hop{animation:twhop .19s ease}@keyframes twhop{from{transform-box:fill-box;transform-origin:center;transform:scale(1.35)}to{transform-box:fill-box;transform-origin:center;transform:scale(1)}}
+.tw-ring{animation:twring 1s ease}@keyframes twring{from{opacity:1}to{opacity:.2}}
+.tw-target{cursor:pointer}.tw-target:hover circle{fill:rgba(59,130,246,.38)}
+.tw-talk{display:flex;flex-direction:column;gap:6px}
+.tw-msg{max-width:86%;background:#23262f;border-radius:12px;padding:6px 10px}.tw-msg .who{font-size:12px;margin-bottom:2px}.tw-msg .act{color:#9aa0ac;font-style:italic}
+.tw-msg.me{align-self:flex-end;background:#2b4a7a}.tw-msg.new{animation:twin .4s ease}
+.tw-dots{display:inline-flex;gap:3px;vertical-align:middle}.tw-dots i{width:5px;height:5px;border-radius:50%;background:#f2b233;animation:twdot 1s infinite}.tw-dots i:nth-child(2){animation-delay:.15s}.tw-dots i:nth-child(3){animation-delay:.3s}
+@keyframes twdot{0%,100%{opacity:.25}50%{opacity:1}}
 @media (max-width:760px){.tw-game{flex-direction:column}.tw-right{border-left:0;border-top:1px solid #2f3139}.tw-left{padding:6px}}
 `;
 
@@ -555,7 +642,7 @@ export function setup(ctx) {
   });
 
   // ── 상태 ──
-  const S = { closing: null, chatId: '', st: null, roomId: '', room: null, view: 'lobby', tab: 'log', error: '', busy: false, all: false, peek: false, form: { game: 'yut', seats: [], pieces: 4, title: '' }, draft: '', shown: new Set(), queue: [], fresh: '', shownRoom: '', trDraft: null, books: null, entries: null, bookId: '', conns: null, preview: '' };
+  const S = { closing: null, chatId: '', st: null, roomId: '', room: null, view: 'lobby', tab: 'talk', error: '', busy: false, all: false, peek: false, form: { game: 'yut', seats: [], pieces: 4, title: '' }, draft: '', shown: new Set(), queue: [], fresh: '', shownRoom: '', trDraft: null, books: null, entries: null, bookId: '', conns: null, preview: '' };
   const activeChatId = () => { try { return ctx.getActiveChat?.()?.chatId || ''; } catch { return ''; } };
   const fail = (e) => { S.error = e?.message || String(e); S.busy = false; render(); drawer.render(); };
   async function refresh() {
@@ -568,44 +655,97 @@ export function setup(ctx) {
     if (!S.roomId) return;
     try { const r = await ask('room', { roomId: S.roomId }); setRoom(r.room); } catch (e) { S.roomId = ''; S.room = null; S.view = 'lobby'; S.error = e.message; }
   }
-  // ── 연출: 새 기록은 한 줄씩 시간을 두고 보여 준다 ──
-  // 처음 들어온 방은 지난 기록을 다 보인 채로 시작. 판 그림·말풍선은 「보인 기록」까지의 상태로 그린다.
+  // ── 연출: 새 기록을 사건별 시간표로 재생한다 ──
+  // 던짐 = (차례가 바뀌면 배너) → 윷가락 굴림 → 결과 / 이동 = 말이 칸을 따라 걸음 / 잡기·승리 = 효과 / 대사 = 타자.
+  // 처음 들어온 방은 지난 기록을 다 보인 채로 시작. 판·말풍선은 「보인 기록」까지의 상태로 그린다.
   function setRoom(room) {
     if (!room) { S.room = null; return; }
-    if (S.shownRoom !== room.id) { S.shownRoom = room.id; S.shown = new Set(room.log.map((l) => l.id)); S.queue = []; clearTimeout(revT); }
-    for (const l of room.log) if (!S.shown.has(l.id) && !S.queue.includes(l.id)) S.queue.push(l.id);
+    if (S.shownRoom !== room.id) { S.shownRoom = room.id; S.shown = new Set(room.log.map((l) => l.id)); S.queue = []; stopPlay(); S.turnSeat = room.state ? room.state.players[room.state.turn]?.seat : ''; }
+    for (const l of room.log) if (!S.shown.has(l.id) && !S.queue.includes(l.id) && !S.taken?.has(l.id)) S.queue.push(l.id);
     S.room = room;
-    pump();
+    play();
   }
-  let revT = null;
-  const PACE = { slow: 1.7, normal: 1, fast: 0.45 };
-  const waitFor = (l, room) => {
-    const k = PACE[S.st?.settings?.pace] ?? 1;
-    const mine = room.seats.find((s) => s.id === l.seat)?.me;
-    if (l.kind === 'chat') return 0;
-    if (l.kind === 'say') return k * Math.min(3400, 900 + 32 * ((l.text || '').length + (l.act || '').length * 0.6));
-    if (l.kind === 'game' || l.kind === 'win') return k * (mine ? 250 : 1100);
-    return k * 350;
-  };
-  function pump() {
-    if (revT || !S.queue.length || !S.room) return;
-    const id = S.queue[0];
-    const l = S.room.log.find((x) => x.id === id);
-    if (!l) { S.queue.shift(); pump(); return; }
-    revT = setTimeout(() => { revT = null; S.queue.shift(); S.shown.add(id); S.fresh = id; render(); pump(); }, waitFor(l, S.room));
-    render();
+  const PACE = { slow: 1.6, normal: 1, fast: 0.5 };
+  const STEP = { 빽도: -1, 도: 1, 개: 2, 걸: 3, 윷: 4, 모: 5 };
+  let playing = false, token = 0, typeT = null;
+  const pace = () => PACE[S.st?.settings?.pace] ?? 1;
+  const wait = (ms, my) => new Promise((res) => setTimeout(() => res(my === token), ms * pace()));
+  const reveal = (id) => { S.shown.add(id); S.fresh = id; };
+  function stopPlay() { token++; playing = false; S.fx = null; S.typing = null; clearInterval(typeT); }
+  async function play() {
+    if (playing || !S.queue.length || !S.room) { render(); return; }
+    playing = true;
+    const my = token;
+    while (my === token && S.queue.length && S.room) {
+      const id = S.queue[0];
+      const l = S.room.log.find((x) => x.id === id);
+      S.queue.shift(); (S.taken ||= new Set()).add(id);
+      if (!l) continue;
+      if (!(await playOne(l, my))) return;
+    }
+    if (my === token) { playing = false; S.fx = null; render(); }
   }
-  const skipAll = () => { clearTimeout(revT); revT = null; for (const id of S.queue) S.shown.add(id); S.queue = []; render(); };
+  async function playOne(l, my) {
+    const r = S.room;
+    const ev = l.ev || {};
+    const mine = r.seats.find((s) => s.id === l.seat)?.me;
+    if (l.kind === 'game' && ev.type === 'throw') {
+      if (l.seat && l.seat !== S.turnSeat) {
+        S.turnSeat = l.seat;
+        S.fx = { kind: 'banner', seat: l.seat }; render();
+        if (!(await wait(mine ? 450 : 900, my))) return false;
+      }
+      S.fx = { kind: 'sticks', phase: 'roll', r: ev.r, seat: l.seat }; render();
+      if (!(await wait(mine ? 650 : 950, my))) return false;
+      reveal(l.id); S.fx = { kind: 'sticks', phase: 'show', r: ev.r, seat: l.seat, again: ev.again }; render();
+      return wait(ev.again ? 1100 : 800, my);
+    }
+    if (l.kind === 'game' && ev.type === 'move') {
+      const path = yutPath(ev.from, STEP[ev.r] ?? 1);
+      for (let i = 0; i < path.length; i++) {
+        S.fx = { kind: 'move', seat: l.seat, from: ev.from, count: ev.count || 1, at: path[i] }; render();
+        if (!(await wait(190, my))) return false;
+      }
+      reveal(l.id); S.fx = null; render();
+      return wait(350, my);
+    }
+    if (l.kind === 'game' && ev.type === 'capture') {
+      reveal(l.id); S.fx = { kind: "pop", at: ev.to, text: "잡았다!" }; render();
+      return wait(1000, my);
+    }
+    if (l.kind === 'win') { reveal(l.id); S.fx = { kind: 'win', seat: l.seat }; render(); return wait(2000, my); }
+    if (l.kind === 'say') {
+      reveal(l.id); S.fx = null;
+      const full = l.text || '';
+      S.typing = { id: l.id, n: 0 }; render();
+      await new Promise((res) => {
+        clearInterval(typeT);
+        typeT = setInterval(() => {
+          if (my !== token || !S.typing) { clearInterval(typeT); res(); return; }
+          S.typing.n += 1;
+          for (const n of root.querySelectorAll(`[data-typing="${l.id}"]`)) n.textContent = full.slice(0, S.typing.n);
+          if (S.typing.n >= full.length) { clearInterval(typeT); res(); }
+        }, 32 * pace());
+      });
+      if (my !== token) return false;
+      S.typing = null; render();
+      return wait(500 + Math.min(1400, full.length * 18), my);
+    }
+    reveal(l.id); render();
+    return l.kind === 'chat' ? true : wait(mine ? 200 : 600, my);
+  }
+  const skipAll = () => { stopPlay(); for (const id of [...S.queue, ...(S.taken || [])]) S.shown.add(id); S.queue = []; S.taken = new Set(); render(); };
   const visLog = (r) => r.log.filter((l) => S.shown.has(l.id));
-  const revealing = () => S.queue.length > 0;
+  const revealing = () => S.queue.length > 0 || playing;
   // 보인 기록까지의 판 상태(마지막으로 보인 snap). 다 보였으면 지금 상태.
   const viewState = (r) => {
     const st = r.state;
     if (!st || !revealing()) return st;
     const v = visLog(r);
-    for (let i = v.length - 1; i >= 0; i--) if (v[i].snap) return { ...st, players: st.players.map((p, k) => ({ ...p, pos: v[i].snap.pos[k] || p.pos })), last: v[i].snap.last, results: (v[i].snap.results || []).map((n) => ({ n })), turn: v[i].snap.turn ?? st.turn };
-    return st;
+    for (let i = v.length - 1; i >= 0; i--) if (v[i].snap) return { ...st, phase: 'play', players: st.players.map((p, k) => ({ ...p, pos: v[i].snap.pos[k] || p.pos })), last: v[i].snap.last, results: (v[i].snap.results || []).map((n) => ({ n })), turn: v[i].snap.turn ?? st.turn };
+    return { ...st, phase: 'play', results: [], players: st.players.map((p) => ({ ...p, pos: p.pos.map(() => 'home') })) };
   };
+  const sayText = (l) => (S.typing?.id === l.id ? (l.text || '').slice(0, S.typing.n) : l.text || '');
   let rt = null;
   const refreshRoomSoon = () => { clearTimeout(rt); rt = setTimeout(async () => { await refreshRoom(); render(); }, 150); };
   const act = async (type, extra = {}, after) => {
@@ -614,7 +754,7 @@ export function setup(ctx) {
     try { const r = await ask(type, extra, 180000); if (r.room) setRoom(r.room); after?.(r); } catch (e) { S.error = e.message; }
     S.busy = false; render();
   };
-  const enter = async (id) => { skipAll(); S.shownRoom = ''; S.roomId = id; S.view = 'room'; S.tab = 'log'; S.trDraft = null; S.room = null; await refreshRoom(); render(); };
+  const enter = async (id) => { skipAll(); S.shownRoom = ''; S.roomId = id; S.view = 'room'; S.tab = 'talk'; S.pickTo = null; S.trDraft = null; S.room = null; await refreshRoom(); render(); };
 
   // ══════════ 창 ══════════
   const root = el('div', { class: 'tw-root' });
@@ -743,57 +883,95 @@ export function setup(ctx) {
   }
 
   // ── 방 ──
+  // 왼쪽 = 판(시스템 연출·사건 한 줄·내 차례 조작), 오른쪽 = 좌석 + 대화창(대사만). 전체 기록은 「기록」 탭.
   function roomView() {
     const r = S.room;
     if (!r) return el('div', { style: 'padding:12px', text: '불러오는 중…' });
-    const size = Math.max(260, Math.min(460, (root.clientHeight || 620) - 130, narrow() ? window.innerWidth - 40 : 460));
+    const size = Math.max(260, Math.min(460, (root.clientHeight || 620) - 150, narrow() ? window.innerWidth - 40 : 460));
+    const vs = viewState(r);
     return el('div', { class: 'tw-game' }, [
-      el('div', { class: 'tw-left' }, [board(r, size, viewState(r)), resultLine(r, viewState(r))]),
+      el('div', { class: 'tw-left' }, [boardBox(r, size, vs), eventLine(r, vs), actions(r)]),
       el('div', { class: 'tw-right' }, [
-        el('div', { class: 'tw-seats' }, r.seats.map((s) => seatCard(r, s))),
-        el('div', { class: 'tw-tabs' }, [['log', '기록'], ['tracker', `트래커${r.trackers.length ? ` ${r.trackers.length}` : ''}`], ...(r.status === 'closed' ? [['memory', '기억']] : [])].map(([k, t]) => el('button', { class: `tw-btn ${S.tab === k ? 'on' : ''}`, text: t, onclick: () => { S.tab = k; render(); } }))),
-        S.tab === 'tracker' ? trackerView(r) : S.tab === 'memory' ? el('div', { class: 'tw-log' }, [memoryCard(S.st?.rooms.find((x) => x.id === r.id) || r)]) : logView(r),
-        actions(r),
+        el('div', { class: 'tw-seats' }, r.seats.map((s) => seatCard(r, s, vs))),
+        el('div', { class: 'tw-tabs' }, [['talk', '대화'], ['log', '기록'], ['tracker', `규칙·트래커${r.trackers.length + (r.rules?.length || 0) ? ` ${r.trackers.length + (r.rules?.length || 0)}` : ''}`], ...(r.status === 'closed' ? [['memory', '기억']] : [])].map(([k, t]) => el('button', { class: `tw-btn ${S.tab === k ? 'on' : ''}`, text: t, onclick: () => { S.tab = k; render(); } }))),
+        S.tab === 'tracker' ? trackerView(r) : S.tab === 'memory' ? el('div', { class: 'tw-log' }, [memoryCard(S.st?.rooms.find((x) => x.id === r.id) || r)]) : S.tab === 'log' ? logView(r) : talkView(r),
+        talkInput(r),
       ]),
     ]);
   }
-  function seatCard(r, s) {
-    const st = viewState(r);
+  function seatCard(r, s, st) {
     const pl = st?.players.find((p) => p.seat === s.id);
     const turn = st && r.status === 'open' && st.phase !== 'over' && st.players[st.turn]?.seat === s.id;
     const v = visLog(r);
     let say = null;
-    for (let i = v.length - 1; i >= Math.max(0, v.length - 12); i--) { if ((v[i].kind === 'say' || v[i].kind === 'chat') && v[i].seat === s.id) { say = v[i]; break; } }
-    const nextL = revealing() ? r.log.find((l) => l.id === S.queue[0]) : null;
-    const typing = nextL && nextL.kind === 'say' && nextL.seat === s.id;
+    for (let i = v.length - 1; i >= Math.max(0, v.length - 10); i--) { if (v[i].kind === 'say' && v[i].seat === s.id) { say = v[i]; break; } if (v[i].kind === 'game' && v[i].ev?.type === 'throw' && v[i].seat === s.id) break; }
+    const nextL = S.queue.length ? r.log.find((l) => l.id === S.queue[0]) : null;
+    const thinking = !revealing() && (r.thinking === s.id || (r.thinking === 'table' && !s.me));
     return el('div', { class: `tw-seat ${turn ? 'turn' : ''}` }, [
       el('div', { class: 'nm' }, [el('span', { class: 'dot', style: `background:${s.color}` }), s.name, s.me ? el('span', { class: 'm', text: '(나)' }) : null]),
       pl ? el('div', { class: 'm', text: `대기 ${pl.pos.filter((x) => x === 'home').length} · 남 ${pl.pos.filter((x) => x === 'done').length}/${st.pieces}` }) : null,
-      typing ? el('div', { class: 'think', text: '…' }) : (r.thinking === s.id || (r.thinking === 'table' && !s.me)) && !revealing() ? el('div', { class: 'think', text: r.thinking === s.id ? '고민 중…' : '…' }) : say ? el('div', { class: 'bub' }, [say.act ? el('i', { text: `${say.act} ` }) : null, say.text || '']) : null,
+      (nextL?.kind === 'say' && nextL.seat === s.id) || thinking ? el('div', { class: 'think' }, [el('span', { class: 'tw-dots' }, [el('i'), el('i'), el('i')])]) : say && !s.me ? el('div', { class: 'bub' }, [el('span', { 'data-typing': say.id, text: sayText(say) })]) : null,
     ]);
+  }
+  // 대화창: 대사와 내 말만. 지문은 이름 옆 작은 글씨.
+  function talkView(r) {
+    const lines = visLog(r).filter((l) => l.kind === 'say' || l.kind === 'chat');
+    const box = el('div', { class: 'tw-log tw-talk' }, [
+      lines.length ? null : el('div', { class: 'm', style: 'text-align:center;margin-top:20px', text: '아직 대화가 없어요. 아래에 한마디 해 보세요.' }),
+      ...lines.slice(-120).map((l) => {
+        const who = r.seats.find((s) => s.id === l.seat);
+        const me = !!who?.me;
+        return el('div', { class: `tw-msg ${me ? 'me' : ''} ${l.id === S.fresh ? 'new' : ''}` }, [
+          me ? null : el('div', { class: 'who' }, [el('b', { style: `color:${who?.color || '#f2b233'}`, text: who?.name || '' }), l.act ? el('span', { class: 'act', text: ` ${l.act}` }) : null]),
+          l.text ? el('div', { class: 'txt', 'data-typing': l.id, text: sayText(l) }) : null,
+        ]);
+      }),
+    ]);
+    setTimeout(() => { box.scrollTop = box.scrollHeight; }, 0);
+    return box;
   }
   function logView(r) {
     const box = el('div', { class: 'tw-log' }, [
       r.flow.length ? el('div', { class: 'sys', text: `앞부분 흐름: ${r.flow.join(' ')}` }) : null,
       ...visLog(r).map((l) => {
         const who = r.seats.find((s) => s.id === l.seat);
-        const cls = `${l.kind}${l.id === S.fresh ? ' new' : ''}`;
-        if (l.kind === 'say' || l.kind === 'chat') return el('div', { class: cls }, [el('b', { text: `${who?.name || ''} ` }), l.act ? el('i', { text: `${l.act} ` }) : null, l.text ? `“${l.text}”` : null]);
-        return el('div', { class: cls, text: l.text });
+        if (l.kind === 'say' || l.kind === 'chat') return el('div', { class: l.kind }, [el('b', { text: `${who?.name || ''} ` }), l.act ? el('i', { text: `${l.act} ` }) : null, l.text ? `“${l.text}”` : null]);
+        return el('div', { class: l.kind, text: l.text });
       }),
-      revealing() ? el('div', { class: 'typing', text: '…' }) : null,
     ]);
     setTimeout(() => { box.scrollTop = box.scrollHeight; }, 0);
     return box;
   }
-  function resultLine(r, st = r.state) {
-    if (!st) return null;
-    return el('div', { class: 'tw-res' }, [
-      st.results.length ? el('span', {}, ['남은 결과: ', ...st.results.map((x) => el('span', { class: 'tw-chip', text: x.n }))]) : null,
-      r.status === 'closed' ? el('span', { text: r.result }) : st.phase === 'over' ? el('span', { text: '판이 끝났어요 — 「마무리」로 방을 닫으면 기억이 남아요.' }) : null,
+  // 판 아래 사건 한 줄 + 남은 결과
+  function eventLine(r, st) {
+    const v = visLog(r);
+    let last = null;
+    for (let i = v.length - 1; i >= 0; i--) if (v[i].kind === 'game' || v[i].kind === 'win' || v[i].kind === 'sys') { last = v[i]; break; }
+    return el('div', { class: 'tw-evline' }, [
+      el('span', { class: 'tx', text: r.status === 'closed' ? r.result : last?.text || '' }),
+      st?.results?.length && r.status === 'open' ? el('span', {}, [' · 남은 결과 ', ...st.results.map((x) => el('span', { class: 'tw-chip', text: x.n }))]) : null,
     ]);
   }
-  function board(r, size, st = r.state) {
+  // 판: SVG + 연출 겹(배너·윷가락·효과)
+  const STICK_FLATS = { 도: 1, 개: 2, 걸: 3, 윷: 4, 모: 0, 빽도: 1 };
+  function boardBox(r, size, st) {
+    const fx = S.fx;
+    const seatOf = (id) => r.seats.find((s) => s.id === id);
+    const over = [];
+    if (fx?.kind === 'banner') over.push(el('div', { class: 'tw-banner', style: `border-color:${seatOf(fx.seat)?.color || '#f2b233'}`, text: `${seatOf(fx.seat)?.name || ''}의 차례` }));
+    if (fx?.kind === 'sticks') {
+      const flats = STICK_FLATS[fx.r] ?? 0;
+      over.push(el('div', { class: `tw-sticks ${fx.phase}` }, [
+        el('div', { class: 'row' }, [0, 1, 2, 3].map((i) => el('span', { class: `st ${fx.phase === 'show' ? (i < flats ? 'flat' : 'round') : ''} ${fx.phase === 'show' && fx.r === '빽도' && i === 0 ? 'back' : ''}`, style: `animation-delay:${i * 60}ms` }))),
+        fx.phase === 'show' ? el('div', { class: 'res' }, [el('b', { text: fx.r }), fx.again ? el('small', { text: '한 번 더!' }) : null]) : el('div', { class: 'res' }, [el('small', { text: `${seatOf(fx.seat)?.name || ''} 던지는 중…` })]),
+      ]));
+    }
+    if (fx?.kind === 'win') over.push(el('div', { class: 'tw-banner win', text: `🏆 ${seatOf(fx.seat)?.name || ''} 승리!` }));
+    const pick = r.myTurn && r.state?.phase === 'move' && !revealing() && !S.busy ? r.options : [];
+    return el('div', { class: 'tw-boardbox', style: `width:${size}px;height:${size}px` }, [board(r, size, st, pick), ...over]);
+  }
+  function board(r, size, st = r.state, pick = []) {
+    const fx = S.fx;
     const svg = sv('svg', { viewBox: '0 0 100 100', width: size, height: size, class: 'tw-board' });
     const ln = (a, b) => sv('line', { x1: YUT_POS[a][0], y1: YUT_POS[a][1], x2: YUT_POS[b][0], y2: YUT_POS[b][1], stroke: '#8a6a3a', 'stroke-width': 0.6 });
     svg.append(sv('rect', { x: 10, y: 10, width: 80, height: 80, fill: 'none', stroke: '#8a6a3a', 'stroke-width': 0.6 }), ln('o5', 'o15'), ln('o10', 'o0'));
@@ -802,22 +980,41 @@ export function setup(ctx) {
       svg.append(sv('circle', { cx: x, cy: y, r: big ? 3.6 : 2.3, fill: big ? '#f6ead0' : '#fbf3df', stroke: '#8a6a3a', 'stroke-width': 0.5 }, [sv('title', { text: nodeName(n) })]));
     }
     svg.append(sv('text', { x: 90, y: 97.5, 'text-anchor': 'middle', 'font-size': 3, fill: '#7a5a2a', text: '출발·참먹이' }));
-    if (st) {
-      for (const p of st.players) {
-        const seat = r.seats.find((s) => s.id === p.seat);
-        const g = new Map();
-        p.pos.forEach((x) => { if (x !== 'home' && x !== 'done') g.set(x, (g.get(x) || 0) + 1); });
-        for (const [n, k] of g) {
-          const [x, y] = YUT_POS[n];
-          svg.append(sv('circle', { cx: x, cy: y, r: 3.3, fill: seat?.color || '#555', stroke: '#fff', 'stroke-width': 0.7 }, [sv('title', { text: `${seat?.name} ${k}개 — ${nodeName(n)}` })]));
-          if (k > 1) svg.append(sv('text', { x, y: y + 1.3, 'text-anchor': 'middle', 'font-size': 3.6, 'font-weight': 700, fill: '#fff', text: String(k) }));
-        }
+    if (!st) return svg;
+    // 말: 이동 연출 중이면 움직이는 말은 출발 칸에서 빼고 지금 칸에 그린다
+    for (const p of st.players) {
+      const seat = r.seats.find((s) => s.id === p.seat);
+      const g = new Map();
+      let skip = fx?.kind === 'move' && fx.seat === p.seat ? fx.count : 0;
+      p.pos.forEach((x) => { if (x === 'home' || x === 'done') return; if (skip && x === fx.from) { skip--; return; } g.set(x, (g.get(x) || 0) + 1); });
+      for (const [n, k] of g) {
+        const [x, y] = YUT_POS[n];
+        svg.append(sv('circle', { cx: x, cy: y, r: 3.3, fill: seat?.color || '#555', stroke: '#fff', 'stroke-width': 0.7 }, [sv('title', { text: `${seat?.name} ${k}개 — ${nodeName(n)}` })]));
+        if (k > 1) svg.append(sv('text', { x, y: y + 1.3, 'text-anchor': 'middle', 'font-size': 3.6, 'font-weight': 700, fill: '#fff', text: String(k) }));
       }
-      const last = st.last;
-      if (last?.type === 'throw' && r.status === 'open') {
-        const who = r.seats.find((s) => s.id === last.seat);
-        svg.append(sv('text', { x: 50, y: 33, 'text-anchor': 'middle', class: 'tw-big', 'font-size': 9, text: last.r }), sv('text', { x: 50, y: 39, 'text-anchor': 'middle', 'font-size': 3.4, fill: '#7a5a2a', text: who?.name || '' }));
-      }
+    }
+    if (fx?.kind === 'move') {
+      const seat = r.seats.find((s) => s.id === fx.seat);
+      const [x, y] = YUT_POS[fx.at === 'END' ? 'o0' : fx.at] || YUT_POS.o0;
+      svg.append(sv('circle', { cx: x, cy: y, r: 4.2, fill: seat?.color || '#555', stroke: '#fff', 'stroke-width': 1, class: 'tw-hop' }));
+      if (fx.count > 1) svg.append(sv('text', { x, y: y + 1.4, 'text-anchor': 'middle', 'font-size': 3.8, 'font-weight': 700, fill: '#fff', text: String(fx.count) }));
+    }
+    if (fx?.kind === 'pop' && YUT_POS[fx.at]) {
+      const [x, y] = YUT_POS[fx.at];
+      svg.append(sv('circle', { cx: x, cy: y, r: 7, fill: 'none', stroke: '#e8554e', 'stroke-width': 1.2, class: 'tw-ring' }), sv('text', { x, y: y - 8, 'text-anchor': 'middle', 'font-size': 4.2, 'font-weight': 800, fill: '#b3261e', text: fx.text }));
+    }
+    // 내 차례: 갈 수 있는 칸을 눌러 고르기
+    const byTo = new Map();
+    for (const o of pick) { const k = o.to === 'END' ? 'END' : o.to; if (!byTo.has(k)) byTo.set(k, []); byTo.get(k).push(o); }
+    for (const [to, os] of byTo) {
+      const [x, y] = to === 'END' ? [90, 90] : YUT_POS[to];
+      const hit = sv('g', { class: 'tw-target' }, [
+        sv('circle', { cx: x, cy: y, r: 5.2, fill: 'rgba(59,130,246,.18)', stroke: '#3b82f6', 'stroke-width': 0.9 }),
+        to === 'END' ? sv('text', { x, y: y - 6.5, 'text-anchor': 'middle', 'font-size': 3.6, 'font-weight': 800, fill: '#1d4ed8', text: '남!' }) : null,
+        sv('title', { text: os.map((o) => o.label).join('\n') }),
+      ]);
+      hit.addEventListener('click', () => { if (os.length === 1) act('move', { roomId: r.id, optId: os[0].id }); else { S.pickTo = to; render(); } });
+      svg.append(hit);
     }
     return svg;
   }
@@ -827,17 +1024,14 @@ export function setup(ctx) {
     if (r.status === 'open' && st) {
       const cur = r.seats.find((s) => s.id === st.players[st.turn]?.seat);
       const busyAI = r.running || !!r.thinking;
-      if (revealing()) box.append(el('div', { class: 'tw-row' }, [el('span', { class: 'tw-res', style: 'flex:1', text: '…' }), el('button', { class: 'tw-btn', text: '⏩ 빨리 보기', onclick: skipAll })]));
-      else if (st.phase === 'over') box.append(el('div', { class: 'tw-res', text: '판 끝!' }));
-      else if (r.myTurn && st.phase === 'throw') box.append(el('button', { class: 'tw-btn pri', style: 'font-size:16px;padding:8px', text: S.busy ? '…' : '🎲 윷 던지기', disabled: S.busy, onclick: () => act('throw', { roomId: r.id }) }));
-      else if (r.myTurn && st.phase === 'move') box.append(el('div', { class: 'tw-opts' }, r.options.map((o) => el('button', { class: 'tw-btn', text: o.label, disabled: S.busy, onclick: () => act('move', { roomId: r.id, optId: o.id }) }))));
-      else if (busyAI) box.append(el('div', { class: 'tw-res', text: r.thinking === 'table' ? '다들 반응하는 중…' : r.thinking ? `${r.seats.find((s) => s.id === r.thinking)?.name || ''}이(가) 고민 중…` : `${cur?.name || ''} 차례 진행 중…` }));
+      if (revealing()) box.append(el('button', { class: 'tw-btn', text: '⏩ 빨리 보기', onclick: skipAll }));
+      else if (st.phase === 'over') box.append(el('div', { class: 'tw-res', text: '판이 끝났어요 — 「마무리」로 방을 닫으면 기억이 남아요.' }));
+      else if (r.myTurn && st.phase === 'throw') box.append(el('button', { class: 'tw-btn pri tw-next', text: S.busy ? '…' : '🎲 윷 던지기', disabled: S.busy, onclick: () => act('throw', { roomId: r.id }) }));
+      else if (r.myTurn && st.phase === 'move') {
+        const list = S.pickTo ? r.options.filter((o) => o.to === S.pickTo) : r.options;
+        box.append(el('div', { class: 'm', text: '판에서 파란 칸을 누르거나 아래에서 고르세요.' }), el('div', { class: 'tw-opts' }, list.map((o) => el('button', { class: 'tw-btn', text: o.label, disabled: S.busy, onclick: () => { S.pickTo = null; act('move', { roomId: r.id, optId: o.id }); } }))));
+      } else if (busyAI) box.append(el('div', { class: 'tw-res' }, [el('span', { class: 'tw-dots' }, [el('i'), el('i'), el('i')]), r.thinking === 'table' ? ' 다들 반응하는 중' : r.thinking ? ` ${r.seats.find((s) => s.id === r.thinking)?.name || ''}이(가) 고민 중` : ` ${cur?.name || ''} 차례`]));
       else box.append(el('button', { class: 'tw-btn pri tw-next', text: `다음 ▶ ${cur?.name || ''} 차례`, disabled: S.busy, onclick: () => act('nudge', { roomId: r.id }) }));
-      box.append(el('div', { class: 'tw-in' }, [
-        el('input', { 'data-k': 'chat', placeholder: '테이블에 한마디 — 다들 받아쳐요 (판은 안 움직임)', value: S.draft, oninput: (e) => { S.draft = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) sendChat(r); } }),
-        el('button', { class: 'tw-btn', text: '말하기', disabled: S.busy, onclick: () => sendChat(r) }),
-        el('button', { class: 'tw-btn', text: '마무리', title: '방을 닫고 기억을 남겨요', onclick: () => { S.closing = String(Math.max(10, (st.turns || 0) * (S.st?.settings?.minutesPerTurn ?? 1))); render(); } }),
-      ]));
       if (S.closing != null) box.append(el('div', { class: 'tw-card', style: 'margin:0' }, [
         el('div', { class: 'm', text: '방을 닫으면 기억 묶음을 만들어 본편에 넘겨요(모델 1회). 이 놀이에 흐른 이야기 시간:' }),
         el('div', { class: 'tw-in', style: 'margin-top:6px' }, [
@@ -851,7 +1045,16 @@ export function setup(ctx) {
     }
     return box;
   }
-  const sendChat = (r) => { const t = S.draft.trim(); if (!t) return; S.draft = ''; act('chat', { roomId: r.id, text: t }); };
+  function talkInput(r) {
+    if (r.status !== 'open') return null;
+    const st = r.state;
+    return el('div', { class: 'tw-act' }, [el('div', { class: 'tw-in' }, [
+      el('input', { 'data-k': 'chat', placeholder: '테이블에 한마디 (「다음」이라고 하면 진행)', value: S.draft, oninput: (e) => { S.draft = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) sendChat(r); } }),
+      el('button', { class: 'tw-btn', text: '말하기', disabled: S.busy, onclick: () => sendChat(r) }),
+      el('button', { class: 'tw-btn', text: '마무리', title: '방을 닫고 기억을 남겨요', onclick: () => { S.closing = String(Math.max(10, (st?.turns || 0) * (S.st?.settings?.minutesPerTurn ?? 1))); render(); } }),
+    ])]);
+  }
+  const sendChat = (r) => { const t = S.draft.trim(); if (!t) return; S.draft = ''; S.tab = 'talk'; act('chat', { roomId: r.id, text: t }); };
   // ── 트래커 ──
   function trackerView(r) {
     if (!S.trDraft) S.trDraft = r.trackers.map((t) => ({ ...t }));
@@ -877,7 +1080,13 @@ export function setup(ctx) {
         el('button', { class: 'tw-btn pri', text: '저장', disabled: S.busy, onclick: () => act('saveTrackers', { roomId: r.id, trackers: list }, () => { S.trDraft = null; }) }),
         el('button', { class: 'tw-btn', text: '되돌리기', onclick: () => { S.trDraft = null; render(); } }),
       ]),
-      el('div', { class: 'tw-h', text: '로어북과 잇기 — 형식: 「## 이름 [모두|자리:이름|숨김]」 다음 줄부터 값' }),
+      el('div', { class: 'tw-h', text: '규칙 — 고정(엔진·절대 안 바뀜) / 판정(엔진 결과 안에서 해석) / 자유(말로 흥정 가능)' }),
+      r.game === 'yut' ? el('div', { class: 'm', text: '윷 기본 규칙은 엔진에 들어 있고 늘 [고정]으로 들어가요.' }) : null,
+      ...(r.rules || []).map((u) => el('div', { class: 'tw-tr' }, [
+        el('div', { class: 'tw-row' }, [el('span', { class: 'tw-chip', text: GRADE_LABEL[u.grade] }), el('b', { style: 'flex:1', text: u.name }), el('button', { class: 'tw-btn', text: '빼기', onclick: () => act('saveRules', { roomId: r.id, rules: r.rules.filter((x) => x.id !== u.id) }) })]),
+        el('div', { class: 'm', style: 'white-space:pre-wrap', text: u.text.length > 240 ? `${u.text.slice(0, 240)}…` : u.text }),
+      ])),
+      el('div', { class: 'tw-h', text: '로어북과 잇기 — 트래커 「## 이름 [모두|자리:이름|숨김]」 / 규칙 「## 이름 [고정|판정|자유]」, 다음 줄부터 본문' }),
       lorebookLink(r),
     ]);
     return box;
@@ -891,7 +1100,8 @@ export function setup(ctx) {
       ]),
       ...(S.entries || []).map((e) => el('div', { class: 'tw-row', style: 'margin-top:4px' }, [
         el('span', { style: 'flex:1', text: `${e.comment || '(이름 없음)'} — ${e.preview}` }),
-        el('button', { class: 'tw-btn', text: '불러오기', onclick: () => act('importTrackers', { roomId: r.id, entryId: e.id }, () => { S.trDraft = null; }) }),
+        el('button', { class: 'tw-btn', text: '트래커로', onclick: () => act('importTrackers', { roomId: r.id, entryId: e.id }, () => { S.trDraft = null; }) }),
+        el('button', { class: 'tw-btn', text: '규칙으로', onclick: () => act('importRules', { roomId: r.id, entryId: e.id }) }),
         el('button', { class: 'tw-btn', text: '덮어쓰기', onclick: async () => { if (await confirmBox(`「${e.comment || e.id}」 항목을 지금 트래커로 덮어쓸까요?`)) act('exportTrackers', { roomId: r.id, bookId: S.bookId, entryId: e.id }); } }),
       ])),
     ]);
@@ -925,7 +1135,7 @@ export function setup(ctx) {
           !S.conns ? el('button', { class: 'tw-btn', text: '연결 목록 불러오기', onclick: async () => { try { S.conns = (await ask('connections')).connections; drawer.render(); } catch (e) { fail(e); } } }) : null,
           S.conns ? sel('connectionId', '캐릭터 AI 연결(짧은 응답 — 싸고 빠른 것 추천)') : el('div', { class: 'm', text: `캐릭터 AI 연결: ${s.connectionId || '본편과 같음'}` }),
           S.conns ? sel('summaryConnectionId', '정리용 연결(흐름 묶기·마무리 — 비우면 위와 같음)') : null,
-          pick('chatter', '반응', [['normal', '보통 — 차례마다 테이블이 반응'], ['low', '적게 — 고를 때·승리 때만'], ['off', '끔 — 말없이 둠(모델 안 부름)']]),
+          pick('talk', '말 양', [['less', '적게 — 고를 때 짧게, 승리 때'], ['normal', '보통 — 고를 때 + 가끔 반응'], ['more', '많이 — 차례마다 반응'], ['off', '끔 — 모델 안 부름(엔진이 둠)']]),
           pick('autoRun', 'AI 차례', [['step', '한 사람씩 — 「다음」 버튼으로 넘김'], ['toMe', '내 차례까지 이어서']]),
           pick('pace', '연출 속도', [['slow', '느리게'], ['normal', '보통'], ['fast', '빠르게']]),
           num('minutesPerTurn', '한 차례에 흐르는 이야기 시간(분)', 0, 10),
@@ -955,7 +1165,7 @@ export function setup(ctx) {
   refresh();
 
   return () => {
-    clearTimeout(rt); clearTimeout(revT);
+    clearTimeout(rt); stopPlay();
     offBack?.(); offAction?.(); for (const o of offs) { try { o?.(); } catch {} }
     try { action?.destroy?.(); } catch {}
     try { tab.destroy?.(); } catch {}

@@ -166,6 +166,23 @@ export const YUT_POS = (() => {
 })();
 export const nodeName = (n) => ({ o0: '참먹이', o5: '모(오른쪽 위)', o10: '뒷모(왼쪽 위)', o15: '찌모(왼쪽 아래)', c: '방(가운데)', home: '대기', done: '났음' }[n] || (n?.[0] === 'o' ? `바깥 ${n.slice(1)}번째 칸` : n?.[0] === 'a' ? `모 지름길 ${n.slice(1)}` : n?.[0] === 'b' ? `뒷모 지름길 ${n.slice(1)}` : String(n)));
 
+// 이동 경로(연출용): 지나가는 칸들. 나면 마지막이 'END'.
+export function yutPath(from, v) {
+  if (v < 0) { const b = moveTo(from, v); return b ? [b] : []; }
+  const out = forward(from).slice(0, v);
+  const e = out.indexOf('END');
+  return e >= 0 ? out.slice(0, e + 1) : out;
+}
+// 윷 고정 규칙(엔진이 그대로 돌리는 것). 모델에게 [고정 규칙]으로 들어간다.
+export const YUT_RULES = [
+  '던지기 결과는 엔진이 정한다: 도=1칸, 개=2칸, 걸=3칸, 윷=4칸(한 번 더 던짐), 모=5칸(한 번 더 던짐), 빽도=1칸 뒤로.',
+  '상대 말이 있는 칸에 멈추면 그 말을 잡아 대기로 돌려보내고, 잡은 사람은 한 번 더 던진다.',
+  '내 말이 있는 칸에 멈추면 업혀서 다음부터 같이 움직인다.',
+  '모(오른쪽 위)·뒷모(왼쪽 위)·방(가운데)에 멈춘 말은 다음 이동 때 지름길로 간다. 지름길은 참먹이로 가는 빠른 앞길이다(뒤로 가는 길이 아니다).',
+  '참먹이(출발점, 오른쪽 아래)에 닿거나 지나가면 그 말은 난다. 내 말을 모두 먼저 내보내면 이긴다.',
+  '말이 어디로 가는지, 누가 잡혔는지, 누가 이겼는지는 엔진 기록과 [판]이 전부다. 아무도 말로 바꿀 수 없다.',
+];
+
 // 윷가락 네 개: 배(평평한 면)가 나올 확률 0.6, 한 가락에 빽도 표시
 export function throwSticks(rand = Math.random) {
   const flats = [0, 1, 2, 3].map(() => rand() < 0.6);
@@ -208,7 +225,7 @@ export function yutOptions(st) {
 }
 export function optionLabel(o, names = []) {
   const who = o.from === 'home' ? '새 말' : `${nodeName(o.from)}의 말${o.count > 1 ? ` ${o.count}개(업힘)` : ''}`;
-  const where = o.finish ? '→ 남!' : `→ ${nodeName(o.to)}`;
+  const where = o.finish ? '→ 남!' : `→ ${nodeName(o.to)} (그 뒤 남은 ${toGo(o.to)}칸)`;
   const extra = [o.capture.length ? `잡음: ${o.capture.map((i) => names[i] || `상대${i + 1}`).join('·')}` : '', o.stack ? '업기' : ''].filter(Boolean).join(', ');
   return `[${o.r}] ${who} ${where}${extra ? ` (${extra})` : ''}`;
 }
@@ -327,6 +344,54 @@ export function trackersToText(list, seatName = (s) => s) {
 export const visibleTrackers = (list, seatId, gm = false) => (list || []).filter((t) => t.scope === 'all' || (t.scope === 'seat' && t.seat === seatId) || (t.scope === 'hidden' && gm));
 
 // ══════════ 방 ══════════
+// ══════════ 규칙 등급 (PLAN 16-4) ══════════
+// 고정 = 엔진이 정하고 절대 안 바뀜 / 판정 = 엔진 결과 안에서 해석 / 자유 = 말로 흥정·설득 가능.
+// 로어북 형식: 「## 이름 [고정|판정|자유]」 다음 줄부터 본문. 표시가 없으면 판정.
+export const RULE_GRADES = { 고정: 'fixed', 판정: 'judge', 자유: 'free' };
+export const GRADE_LABEL = { fixed: '고정', judge: '판정', free: '자유' };
+export function cleanRule(r = {}) {
+  return { id: str(r.id, 40) || rid('u'), name: str(r.name, 80).trim() || '규칙', grade: ['fixed', 'judge', 'free'].includes(r.grade) ? r.grade : 'judge', text: str(r.text, 4000).trim() };
+}
+export function rulesFromText(text, fallbackName = '규칙') {
+  const out = [];
+  let cur = null;
+  for (const ln of String(text || '').split(/\r?\n/)) {
+    const m = /^##\s*(.+?)\s*(?:\[(고정|판정|자유)\])?\s*$/.exec(ln);
+    if (m) { cur = { name: m[1], grade: RULE_GRADES[m[2]] || 'judge', text: '' }; out.push(cur); continue; }
+    if (!cur) { cur = { name: fallbackName, grade: 'judge', text: '' }; out.push(cur); }
+    cur.text += `${cur.text ? '\n' : ''}${ln}`;
+  }
+  return out.map(cleanRule).filter((r) => r.text);
+}
+export const rulesToText = (list) => (list || []).map((r) => `## ${r.name} [${GRADE_LABEL[r.grade] || '판정'}]\n${r.text}`).join('\n\n');
+// 모델에게 넣는 규칙 칸. builtin = 엔진 고정 규칙(문장 배열)
+export function rulesBlock(builtin = [], rules = []) {
+  const pick = (g) => rules.filter((r) => r.grade === g).map((r) => `- [${r.name}] ${r.text}`);
+  const fixed = [...builtin.map((x) => `- ${x}`), ...pick('fixed')];
+  const judge = pick('judge'), free = pick('free');
+  return [
+    fixed.length ? `[고정 규칙 — 절대 바뀌지 않는다. 결과는 엔진 기록만 믿는다. 말로 바꾸거나 새 규칙을 지어내지 않는다]\n${fixed.join('\n')}` : '',
+    judge.length ? `[판정 규칙 — 엔진이 낸 결과 안에서만 해석한다]\n${judge.join('\n')}` : '',
+    free.length ? `[자유 규칙 — 말로 흥정·설득·잔꾀가 가능한 부분]\n${free.join('\n')}` : '',
+  ].filter(Boolean).join('\n\n');
+}
+// 대사 검사: 사실에 없는 칸 수, 이번에 안 나온 윷 결과 이름을 말하면 그 토막을 버린다
+const KNUM = { 한: 1, 두: 2, 세: 3, 네: 4, 다섯: 5, 여섯: 6, 일곱: 7, 여덟: 8, 아홉: 9, 열: 10 };
+const RES_RE = /(^|[\s"'“‘(,.!?~])(빽도|걸|윷|모)(?=\s*(?:나왔|나온|떴|뜬|이네|이다|이야|이었|였|다(?:[!.~?\s]|$)|네(?:[!.~?\s]|$)|야(?:[!.~?\s]|$)|!))/g; // 「걸 나왔다」「모다!」 같은 단정만(바람·가정은 통과)
+export const numsIn = (text) => new Set([...String(text || '').matchAll(/\d+/g)].map((m) => Number(m[0])));
+export function beatFits(b, { nums = null, results = null } = {}) {
+  const t = `${b?.act || ''} ${b?.say || ''}`;
+  if (nums) {
+    for (const m of t.matchAll(/(\d+)\s*칸/g)) if (!nums.has(Number(m[1]))) return false;
+    for (const m of t.matchAll(/(한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*칸/g)) if (!nums.has(KNUM[m[1]])) return false;
+  }
+  if (results) for (const m of t.matchAll(RES_RE)) if (!results.has(m[2])) return false;
+  return true;
+}
+// 진행 요구로 읽을 말(「다음」 「던져」 「○○ 차례인데?」 …)
+export const PROCEED_RE = /^\s*(다음|ㄱ+|고고|go\b|던져|던지자|빨리|진행|계속|넘겨|넘어가)|차례(인데|야|잖아|지|다)|(다음|계속)\s*(가|하|진행|ㄱ)/i;
+export const PURE_PROCEED_RE = /^\s*(다음|ㄱ+|고고|go|진행|계속|넘겨|빨리)\s*[!.?~ㄱ]*\s*$/i;
+
 export const GAMES = {
   yut: { name: '윷놀이', kind: 'A', ready: true, min: 2, max: 4 },
   estate: { name: '땅따먹기(부동산·행운 주사위)', kind: 'A', ready: false },
@@ -392,8 +457,9 @@ export const PROMPTS = {
   table: `You play the people sitting at a casual game table with {{me}} (the user), playing {{game}}. This happens outside the main story but it is real: each person is the same person as in their card (personality, speech style, relationships, what they know).
 Write the next short moment at the table as a sequence of beats, like a slow scene in a story. Each person acts and talks in their own way (competitive, careless, petty, generous, showing off, teasing, quiet), and they react to {{me}} AND to each other: banter, side remarks, rivalry, inside jokes. Not everyone must speak; choose who would naturally react, and let one remark set off another.
 Reply with ONLY one JSON object:
-{"choice": "<option id if a choice is asked, else empty>", "beats": [{"who": "<exact name>", "act": "<visible action or expression, Korean, short, optional>", "say": "<what they say out loud, Korean natural speech, 0-2 short sentences, optional>"}]}
-Rules: 1-{{max}} beats, in the order they happen. Only these people may appear in beats: {{names}}. Never write {{me}}'s words, actions or thoughts. Never narrate dice or invent game events; the engine decides those and they are already in the log.`,
+{"choice": "<option id if a choice is asked, else empty>", "proceed": <true only if {{me}} is asking to go on with the game, else false>, "beats": [{"who": "<exact name>", "act": "<visible action or expression, Korean, short, optional>", "say": "<what they say out loud, Korean natural speech, 0-2 short sentences, optional>"}]}
+Rules: 1-{{max}} beats, in the order they happen. Only these people may appear in beats: {{names}}. Never write {{me}}'s words, actions or thoughts. Never narrate dice or invent game events; the engine decides those and they are already in the log.
+Game facts are fixed by the engine: follow [고정 규칙] and [판] exactly. When someone mentions a result, a position or a number of steps, it must match [판] and the log; never contradict them, never invent or bend a fixed rule. Tricks and bargaining are allowed only where a rule is marked 자유. Keep each line short; banter, not lectures.`,
   flow: `Summarize the older part of a game table log into 3-6 short Korean lines: how the game went, who led, notable moments, the mood and jokes between people. Keep names. Output only the lines, each starting with "- ".`,
   close: `A game session at a table has ended. From the table summary and log, write the memory that the people at the table will keep. Output ONLY JSON:
 {"line": "<one Korean line: when-ish, who, game, result, one memorable detail>", "result": "<Korean, who won / how it ended>", "scenes": ["<1-3 memorable moments, Korean, one sentence each>"], "feelings": [{"name": "<person>", "text": "<how they feel after the game, toward whom, Korean, one sentence>"}], "hooks": ["<0-2 things that may come up later: rematch promise, a bet, a teasing point>"]}
@@ -401,7 +467,7 @@ Base everything on the log. Do not invent events.`,
 };
 const fill = (t, vars) => t.replace(/\{\{(\w+)\}\}/g, (_, k) => (vars[k] ?? ''));
 // 테이블 장면: AI 자리 모두를 한 번에 굴린다. cast = [{ seat, card, past: [], trackers: [] }]
-export function buildTableMessages({ room, cast, me = '', meNote = '', rel = '', board = '', task, recent = 24, trackers = [], maxBeats = 5 }) {
+export function buildTableMessages({ room, cast, me = '', meNote = '', rel = '', board = '', task, recent = 24, trackers = [], maxBeats = 5, rules = '' }) {
   const names = cast.map((c) => c.seat.name);
   const sys = fill(PROMPTS.table, { me: me || '나', game: GAMES[room.game]?.name || room.game, names: names.join(', '), max: String(maxBeats) });
   const log = room.log.slice(-recent).map((l) => logLine(room, l)).filter(Boolean);
@@ -419,7 +485,8 @@ export function buildTableMessages({ room, cast, me = '', meNote = '', rel = '',
     room.flow.length ? `[앞부분 흐름]${NL}${room.flow.join(NL)}` : '',
     log.length ? `[최근 기록]${NL}${log.join(NL)}` : '',
     trackers.length ? `[트래커]${NL}${trackers.map((t) => `${t.name}: ${t.value}`).join(NL)}` : '',
-    board ? `[판]${NL}${board}` : '',
+    rules || '',
+    board ? `[판 — 엔진 사실, 이것만 믿는다]${NL}${board}` : '',
     `[지금]${NL}${task}`,
   ].filter(Boolean).join(NL + NL);
   return [{ role: 'system', content: sys }, { role: 'user', content: u }];
