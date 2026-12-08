@@ -1,0 +1,893 @@
+// 투게더 핵심 로직(화면·호스트와 무관): 이야기 시각, 본편 읽기, 윷놀이 엔진, 방·트래커 정리, 모델 메시지, 본편에 넣을 글.
+// 2026-12-08 Claude. 백엔드·프런트 둘 다 이어 붙여 쓴다(scripts/build.js).
+
+export const clampInt = (v, lo, hi, d) => {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
+};
+export const str = (v, max = 2000) => (typeof v === 'string' ? v : v == null ? '' : String(v)).slice(0, max);
+export const rid = (p = '') => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+export const SEAT_COLORS = ['#e8554e', '#3b82f6', '#f2b233', '#22a06b', '#a35bd6', '#ec6fa8'];
+export const cut = (t, n) => { const x = String(t || '').replace(/\s+/g, ' ').trim(); return x.length > n ? `${x.slice(0, n)}…` : x; };
+
+// ══════════ 이야기 시각 (커넥트폰과 같은 방식: 분 단위 정수, UTC 기준 가상 달력) ══════════
+const WD = ['일', '월', '화', '수', '목', '금', '토'];
+export function mkMin(y, mo, d, h = 0, mi = 0) {
+  const dt = new Date(Date.UTC(2000, mo - 1, d, h, mi));
+  dt.setUTCFullYear(y);
+  const t = dt.getTime();
+  return Number.isFinite(t) ? Math.round(t / 60000) : null;
+}
+export function parts(min) {
+  const dt = new Date(min * 60000);
+  return { y: dt.getUTCFullYear(), mo: dt.getUTCMonth() + 1, d: dt.getUTCDate(), h: dt.getUTCHours(), mi: dt.getUTCMinutes(), wd: dt.getUTCDay() };
+}
+const p2 = (n) => String(n).padStart(2, '0');
+export const fmtHM = (min) => { if (min == null) return ''; const p = parts(min); return `${p2(p.h)}:${p2(p.mi)}`; };
+export const fmtLabel = (min) => { if (min == null) return ''; const p = parts(min); return `${p.mo}/${p.d}(${WD[p.wd]}) ${p2(p.h)}:${p2(p.mi)}`; };
+export const fmtSpan = (m) => {
+  m = Math.max(0, Math.round(m || 0));
+  if (m < 60) return `${m}분`;
+  const h = Math.floor(m / 60), mi = m % 60;
+  return `${h}시간${mi ? ` ${mi}분` : ''}`;
+};
+export function parseStoryTime(text, prev = null) {
+  let s = str(text, 200).replace(/\(.*?\)/g, ' ').trim();
+  if (!s) return null;
+  let ampm = 0;
+  if (/오후|저녁|밤|PM/i.test(s)) ampm = 12;
+  else if (/오전|새벽|아침|AM/i.test(s)) ampm = -1;
+  s = s.replace(/오전|오후|새벽|아침|저녁|밤|낮|AM|PM/gi, ' ');
+  const fixH = (h) => (ampm === 12 && h < 12 ? h + 12 : ampm === -1 && h === 12 ? 0 : h);
+  const T = '(\\d{1,2})\\s*(?::|시)\\s*(\\d{1,2})?\\s*분?';
+  let m = s.match(new RegExp(`(\\d{1,4})\\s*[-./년]\\s*(\\d{1,2})\\s*[-./월]\\s*(\\d{1,2})\\s*일?[^\\d]+${T}`));
+  let y, mo, d, h, mi;
+  if (m) [, y, mo, d, h, mi] = m.map((x) => (x == null ? x : Number(x)));
+  else if ((m = s.match(new RegExp(`(\\d{1,2})\\s*[./월]\\s*(\\d{1,2})\\s*일?[^\\d]+${T}`)))) {
+    [, mo, d, h, mi] = m.map((x) => (x == null ? x : Number(x)));
+    y = prev != null ? parts(prev).y : new Date().getFullYear();
+  } else if ((m = s.match(new RegExp(`^\\D*${T}`)))) {
+    if (prev == null) return null;
+    [, h, mi] = m.map((x) => (x == null ? x : Number(x)));
+    const p = parts(prev);
+    let t = mkMin(p.y, p.mo, p.d, fixH(h), mi || 0);
+    if (t != null && t < prev - 30) t += 1440;
+    return h > 24 || (mi || 0) > 59 ? null : t;
+  } else return null;
+  mi = mi || 0;
+  if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h >= 0 && h <= 24 && mi >= 0 && mi <= 59)) return null;
+  return mkMin(y, mo, d, fixH(h), mi);
+}
+const PERIODS = [['자정', 0], ['심야', 1], ['새벽', 4], ['이른 아침', 7], ['아침', 8], ['오전', 10], ['정오', 12], ['점심', 12], ['낮', 13], ['오후', 15], ['해 질', 18], ['저녁', 19], ['밤', 22], ['늦은 밤', 23]];
+export function parseStoryTimeEx(text, prev = null) {
+  const exact = parseStoryTime(text, prev);
+  if (exact != null) return exact;
+  const s = str(text, 200);
+  let hit = null;
+  for (const [w, h] of PERIODS) if (s.includes(w) && (!hit || w.length > hit[0].length)) hit = [w, h];
+  const m = s.match(/(\d{1,4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})/);
+  if (m) { const [, y, mo, d] = m.map(Number); if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return mkMin(y, mo, d, hit ? hit[1] : 12, 0); }
+  return null;
+}
+
+// ══════════ 본편 읽기: 스토리그룹 상태 블록 · 캐릭터 목록 ══════════
+export const SG_RE = /<state_update>([\s\S]*?)(?:<\/state_update>|$)/gi;
+// 본편 메시지들 → 마지막 시각·장소·관계 줄
+export function storyNow(msgs) {
+  let time = null, place = '', rel = '';
+  for (const m of msgs || []) {
+    if (m?.role !== 'assistant' || typeof m.content !== 'string' || !/<state_update>/i.test(m.content)) continue;
+    for (const b of m.content.matchAll(SG_RE)) {
+      for (const raw of b[1].split(/\r?\n/)) {
+        const r = raw.trim().replace(/^[-*]\s+/, '').replace(/\*\*/g, '');
+        let x;
+        if ((x = r.match(/^시간\s*[:：]\s*(.+)$/))) { const t = parseStoryTimeEx(x[1], time); if (t != null) time = t; }
+        else if ((x = r.match(/^장소\s*[:：]\s*(.+)$/))) place = x[1].trim();
+        else if ((x = r.match(/^관계\s*[:：]\s*(.+)$/))) rel = x[1].trim();
+      }
+    }
+  }
+  return { time, place, rel };
+}
+// 관계 줄에서 그 사람 부분만
+export function relOf(rel, names) {
+  const segs = String(rel || '').split(/[;；\/|]/).map((s) => s.trim()).filter(Boolean);
+  const hit = segs.filter((s) => names.some((n) => n && s.includes(n)));
+  return cut(hit.join(' / '), 160);
+}
+export function storyCastOf(chat) {
+  const sg = chat?.metadata?.story_group;
+  if (!sg || typeof sg !== 'object' || sg.on === false || !Array.isArray(sg.cast)) return [];
+  const out = [];
+  for (const m of sg.cast) {
+    const id = str(m?.id, 80);
+    const name = str(m?.name, 40).trim();
+    if (!id || !name || out.some((x) => x.id === id)) continue;
+    out.push({ id, name });
+  }
+  return out.slice(0, 40);
+}
+
+// ══════════ 윷놀이 엔진 ══════════
+// 판: 바깥 20칸 o0~o19(o0 = 참먹이, 오른쪽 아래), 가운데 방 c, 지름길 a1·a2(모 → 방), a3·a4(방 → 왼쪽 아래), b1·b2(뒷모 → 방), b3·b4(방 → 참먹이).
+// 규칙: 참먹이에 닿거나 지나가면 남(완주). 모(o5)·뒷모(o10)에서 출발하면 지름길, 방에서 출발하면 참먹이 쪽 지름길.
+// 윷·모·잡기 = 한 번 더. 같은 자리 내 말은 업혀서 같이 감. 빽도는 한 칸 뒤로(판에 말이 없으면 버림).
+export const YUT = [
+  { n: '빽도', v: -1 }, { n: '도', v: 1 }, { n: '개', v: 2 }, { n: '걸', v: 3 }, { n: '윷', v: 4 }, { n: '모', v: 5 },
+];
+const OUT = Array.from({ length: 20 }, (_, i) => `o${i}`);
+const tailFrom = (k) => [...OUT.slice(k), 'END'];
+export function forward(node) {
+  if (node === 'home') return [...OUT.slice(1), 'END'];
+  if (node === 'o0') return ['END'];
+  if (node === 'o5') return ['a1', 'a2', 'c', 'a3', 'a4', ...tailFrom(15)];
+  if (node === 'o10') return ['b1', 'b2', 'c', 'b3', 'b4', 'END'];
+  if (node === 'a1') return ['a2', 'c', 'a3', 'a4', ...tailFrom(15)];
+  if (node === 'a2') return ['c', 'a3', 'a4', ...tailFrom(15)];
+  if (node === 'c') return ['b3', 'b4', 'END'];
+  if (node === 'a3') return ['a4', ...tailFrom(15)];
+  if (node === 'a4') return tailFrom(15);
+  if (node === 'b1') return ['b2', 'c', 'b3', 'b4', 'END'];
+  if (node === 'b2') return ['c', 'b3', 'b4', 'END'];
+  if (node === 'b3') return ['b4', 'END'];
+  if (node === 'b4') return ['END'];
+  const m = /^o(\d+)$/.exec(node);
+  if (m) return tailFrom(Number(m[1]) + 1);
+  return [];
+}
+const BACK = { o0: 'o19', a1: 'o5', a2: 'a1', c: 'a2', a3: 'c', a4: 'a3', b1: 'o10', b2: 'b1', b3: 'c', b4: 'b3' };
+export function backward(node) {
+  if (BACK[node]) return BACK[node];
+  const m = /^o(\d+)$/.exec(node);
+  return m ? `o${Number(m[1]) - 1}` : null;
+}
+export function moveTo(node, v) {
+  if (v < 0) return node === 'home' || node === 'done' ? null : backward(node);
+  const path = forward(node);
+  if (!path.length) return null;
+  return v >= path.length ? 'END' : path[v - 1];
+}
+export const toGo = (node) => (node === 'home' ? 21 : node === 'done' ? 0 : forward(node).length);
+export const YUT_POS = (() => {
+  const p = {};
+  const side = [26, 42, 58, 74];
+  p.o0 = [90, 90];
+  [74, 58, 42, 26].forEach((y, i) => { p[`o${i + 1}`] = [90, y]; });
+  p.o5 = [90, 10];
+  [74, 58, 42, 26].forEach((x, i) => { p[`o${i + 6}`] = [x, 10]; });
+  p.o10 = [10, 10];
+  side.forEach((y, i) => { p[`o${i + 11}`] = [10, y]; });
+  p.o15 = [10, 90];
+  side.forEach((x, i) => { p[`o${i + 16}`] = [x, 90]; });
+  p.c = [50, 50];
+  p.a1 = [76.7, 23.3]; p.a2 = [63.3, 36.7]; p.a3 = [36.7, 63.3]; p.a4 = [23.3, 76.7];
+  p.b1 = [23.3, 23.3]; p.b2 = [36.7, 36.7]; p.b3 = [63.3, 63.3]; p.b4 = [76.7, 76.7];
+  return p;
+})();
+export const nodeName = (n) => ({ o0: '참먹이', o5: '모(오른쪽 위)', o10: '뒷모(왼쪽 위)', o15: '찌모(왼쪽 아래)', c: '방(가운데)', home: '대기', done: '났음' }[n] || (n?.[0] === 'o' ? `바깥 ${n.slice(1)}번째 칸` : n?.[0] === 'a' ? `모 지름길 ${n.slice(1)}` : n?.[0] === 'b' ? `뒷모 지름길 ${n.slice(1)}` : String(n)));
+
+// 윷가락 네 개: 배(평평한 면)가 나올 확률 0.6, 한 가락에 빽도 표시
+export function throwSticks(rand = Math.random) {
+  const flats = [0, 1, 2, 3].map(() => rand() < 0.6);
+  const k = flats.filter(Boolean).length;
+  if (k === 1 && flats[0]) return YUT[0];
+  return k === 0 ? YUT[5] : YUT[k];
+}
+
+export function newYut(seats, pieces = 4) {
+  const n = clampInt(pieces, 1, 4, 4);
+  return { kind: 'yut', pieces: n, players: seats.map((s) => ({ seat: s.id, pos: Array(n).fill('home') })), turn: 0, phase: 'throw', results: [], winner: null, round: 1, turns: 0, last: null };
+}
+const groups = (pl) => {
+  const g = new Map();
+  pl.pos.forEach((p, i) => { if (p !== 'home' && p !== 'done') { if (!g.has(p)) g.set(p, []); g.get(p).push(i); } });
+  return g;
+};
+// 지금 할 수 있는 이동들
+export function yutOptions(st) {
+  if (!st || st.phase !== 'move' || st.winner != null) return [];
+  const pl = st.players[st.turn];
+  const out = [];
+  const seenR = new Set();
+  st.results.forEach((r, ri) => {
+    if (seenR.has(r.n)) return;
+    seenR.add(r.n);
+    const froms = [...groups(pl).keys()];
+    if (r.v > 0 && pl.pos.includes('home')) froms.push('home');
+    for (const from of froms) {
+      const to = moveTo(from, r.v);
+      if (!to) continue;
+      const count = from === 'home' ? 1 : groups(pl).get(from).length;
+      const cap = [];
+      if (to !== 'END') st.players.forEach((o, oi) => { if (oi !== st.turn && o.pos.includes(to)) cap.push(oi); });
+      const stack = to !== 'END' && pl.pos.includes(to) && from !== to;
+      out.push({ id: `${ri}:${from}`, ri, r: r.n, from, to, count, capture: cap, finish: to === 'END', stack });
+    }
+  });
+  return out;
+}
+export function optionLabel(o, names = []) {
+  const who = o.from === 'home' ? '새 말' : `${nodeName(o.from)}의 말${o.count > 1 ? ` ${o.count}개(업힘)` : ''}`;
+  const where = o.finish ? '→ 남!' : `→ ${nodeName(o.to)}`;
+  const extra = [o.capture.length ? `잡음: ${o.capture.map((i) => names[i] || `상대${i + 1}`).join('·')}` : '', o.stack ? '업기' : ''].filter(Boolean).join(', ');
+  return `[${o.r}] ${who} ${where}${extra ? ` (${extra})` : ''}`;
+}
+export function applyThrow(st, r) {
+  const ev = { type: 'throw', seat: st.players[st.turn].seat, r: r.n };
+  st.results.push(r);
+  st.last = ev;
+  if (r.v >= 4) { st.phase = 'throw'; ev.again = true; return [ev]; }
+  st.phase = 'move';
+  return [ev, ...settle(st)];
+}
+// 쓸 수 없는 결과는 버리고, 할 게 없으면 차례 넘김
+function settle(st) {
+  const evs = [];
+  if (st.phase !== 'move') return evs;
+  if (yutOptions(st).length) return evs;
+  if (st.results.length) evs.push({ type: 'wasted', seat: st.players[st.turn].seat, r: st.results.map((x) => x.n).join(',') });
+  st.results = [];
+  evs.push(...endTurn(st));
+  return evs;
+}
+function endTurn(st) {
+  st.results = [];
+  st.turns += 1;
+  st.turn = (st.turn + 1) % st.players.length;
+  if (st.turn === 0) st.round += 1;
+  st.phase = 'throw';
+  return [{ type: 'turn', seat: st.players[st.turn].seat }];
+}
+export function applyMove(st, optId) {
+  const o = yutOptions(st).find((x) => x.id === optId);
+  if (!o) return null;
+  const pl = st.players[st.turn];
+  const idx = o.from === 'home' ? [pl.pos.indexOf('home')] : groups(pl).get(o.from);
+  for (const i of idx) pl.pos[i] = o.to === 'END' ? 'done' : o.to;
+  st.results.splice(o.ri, 1);
+  const evs = [{ type: 'move', seat: pl.seat, r: o.r, from: o.from, to: o.to, count: idx.length, stack: o.stack }];
+  for (const oi of o.capture) {
+    const op = st.players[oi];
+    const k = op.pos.filter((p) => p === o.to).length;
+    op.pos = op.pos.map((p) => (p === o.to ? 'home' : p));
+    evs.push({ type: 'capture', seat: pl.seat, victim: op.seat, count: k, at: o.to });
+  }
+  st.last = evs[evs.length - 1];
+  if (pl.pos.every((p) => p === 'done')) {
+    st.winner = st.turn; st.phase = 'over'; st.results = [];
+    evs.push({ type: 'win', seat: pl.seat });
+    return evs;
+  }
+  if (o.capture.length) { st.phase = 'throw'; evs.push({ type: 'bonus', seat: pl.seat }); return evs; }
+  if (!st.results.length) { evs.push(...endTurn(st)); return evs; }
+  evs.push(...settle(st));
+  return evs;
+}
+// 엔진이 대신 고를 때(모델이 못 골랐거나 뻔할 때): 잡기·나기·업기·앞선 정도
+export function yutAuto(st) {
+  const opts = yutOptions(st);
+  if (!opts.length) return null;
+  const score = (o) => (o.finish ? 100 * o.count : 0) + 80 * o.capture.length + (o.stack ? 15 : 0) + (['o5', 'o10', 'c'].includes(o.to) ? 12 : 0) + (o.from === 'home' ? 4 : 0) + (toGo(o.from) - (o.finish ? 0 : toGo(o.to)));
+  return opts.slice().sort((a, b) => score(b) - score(a))[0];
+}
+// 고를 게 사실상 하나인가(결과가 같은 곳으로 가는 선택만 남음)
+export const yutObvious = (st) => {
+  const o = yutOptions(st);
+  return o.length <= 1 || new Set(o.map((x) => `${x.to}|${x.capture.join()}|${x.count}`)).size <= 1;
+};
+export function yutBoardText(st, names) {
+  const lines = st.players.map((p, i) => {
+    const home = p.pos.filter((x) => x === 'home').length;
+    const done = p.pos.filter((x) => x === 'done').length;
+    const on = [...groups(p).entries()].map(([n, ix]) => `${nodeName(n)}${ix.length > 1 ? `×${ix.length}` : ''}(남은 ${toGo(n)}칸)`);
+    return `- ${names[i]}${i === st.turn ? ' ← 지금 차례' : ''}: 대기 ${home} · 남 ${done}${on.length ? ` · 판 위 ${on.join(', ')}` : ''}`;
+  });
+  return [`윷놀이 ${st.round}바퀴째, 말 ${st.pieces}개씩. 남은 던짐 결과: ${st.results.map((r) => r.n).join(', ') || '없음'}`, ...lines].join('\n');
+}
+export function yutEventText(ev, nameOf) {
+  const n = (s) => nameOf(s);
+  switch (ev.type) {
+    case 'throw': return `${n(ev.seat)} 던짐 → ${ev.r}${ev.again ? ' (한 번 더)' : ''}`;
+    case 'move': return `${n(ev.seat)} ${ev.r}: ${ev.from === 'home' ? '새 말' : nodeName(ev.from)}${ev.count > 1 ? ` ${ev.count}개` : ''} → ${ev.to === 'END' ? '남!' : nodeName(ev.to)}${ev.stack ? ' (업음)' : ''}`;
+    case 'capture': return `${n(ev.seat)}이(가) ${n(ev.victim)}의 말 ${ev.count}개를 잡음! (한 번 더)`;
+    case 'wasted': return `${n(ev.seat)} — ${ev.r}은(는) 쓸 곳이 없어 넘어감`;
+    case 'turn': return '';
+    case 'bonus': return '';
+    case 'win': return `🏆 ${n(ev.seat)} 승리!`;
+    default: return '';
+  }
+}
+
+// ══════════ 트래커 (모든 게임 공통) ══════════
+export const TRACKER_SCOPES = ['all', 'seat', 'hidden'];
+export function cleanTracker(t = {}) {
+  const scope = TRACKER_SCOPES.includes(t.scope) ? t.scope : 'all';
+  return { id: str(t.id, 40) || rid('t'), name: str(t.name, 40).trim() || '트래커', scope, seat: scope === 'seat' ? str(t.seat, 40) : '', value: str(t.value, 4000) };
+}
+// 로어북 항목 ↔ 트래커 묶음. 형식: "## 이름 [범위]" 다음 줄부터 값. 제목이 없으면 항목 전체가 한 트래커.
+export function trackersFromText(text, fallbackName = '트래커') {
+  const out = [];
+  let cur = null;
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const h = raw.match(/^##\s+(.+?)(?:\s*\[(모두|자리:([^\]]+)|숨김)\])?\s*$/);
+    if (h) {
+      if (cur) out.push(cur);
+      cur = { name: h[1].trim(), scope: h[2] === '숨김' ? 'hidden' : h[3] ? 'seat' : 'all', seat: h[3] ? h[3].trim() : '', value: '' };
+      continue;
+    }
+    if (!cur) cur = { name: fallbackName, scope: 'all', seat: '', value: '' };
+    cur.value += (cur.value ? '\n' : '') + raw;
+  }
+  if (cur) out.push(cur);
+  return out.map((t) => cleanTracker({ ...t, value: t.value.trim() })).filter((t) => t.value || t.name);
+}
+export function trackersToText(list, seatName = (s) => s) {
+  return list.map((t) => `## ${t.name} [${t.scope === 'hidden' ? '숨김' : t.scope === 'seat' ? `자리:${seatName(t.seat)}` : '모두'}]\n${t.value}`).join('\n\n');
+}
+export const visibleTrackers = (list, seatId, gm = false) => (list || []).filter((t) => t.scope === 'all' || (t.scope === 'seat' && t.seat === seatId) || (t.scope === 'hidden' && gm));
+
+// ══════════ 방 ══════════
+export const GAMES = {
+  yut: { name: '윷놀이', kind: 'A', ready: true, min: 2, max: 4 },
+  estate: { name: '땅따먹기(부동산·행운 주사위)', kind: 'A', ready: false },
+  party: { name: '파티 게임(사회자 AI)', kind: 'B', ready: false },
+  trpg: { name: 'TRPG(GM 캐릭터)', kind: 'C', ready: false },
+};
+export const MEMORY_MODES = ['summary', 'line', 'off'];
+export function cleanSeat(s = {}, i = 0) {
+  return { id: str(s.id, 40) || `s${i}`, name: str(s.name, 40).trim() || `자리${i + 1}`, characterId: str(s.characterId, 80), me: !!s.me, color: str(s.color, 20) || SEAT_COLORS[i % SEAT_COLORS.length] };
+}
+export function cleanMemory(m = {}) {
+  const arr = (x, n, len) => (Array.isArray(x) ? x : []).map((v) => str(typeof v === 'string' ? v : v?.text ?? '', len).trim()).filter(Boolean).slice(0, n);
+  return {
+    line: str(m.line, 200).trim(),
+    result: str(m.result, 300).trim(),
+    scenes: arr(m.scenes, 4, 240),
+    feelings: (Array.isArray(m.feelings) ? m.feelings : []).map((f) => ({ name: str(f?.name, 40).trim(), text: str(f?.text, 200).trim() })).filter((f) => f.name && f.text).slice(0, 8),
+    hooks: arr(m.hooks, 4, 200),
+  };
+}
+export const LOG_MAX = 800;
+export function logPush(room, entry) {
+  room.log.push({ id: rid('l'), ts: Date.now(), kind: 'sys', seat: '', text: '', ...entry, text: str(entry.text, 1200) });
+  if (room.log.length > LOG_MAX) {
+    const drop = room.log.length - LOG_MAX;
+    room.log.splice(0, drop);
+    room.flowedUpto = Math.max(0, room.flowedUpto - drop);
+  }
+}
+export const seatName = (room, id) => room.seats.find((s) => s.id === id)?.name || id;
+export const logLine = (room, l) => (l.kind === 'say' || l.kind === 'chat' ? `${seatName(room, l.seat)}: "${l.text}"` : l.text);
+
+// ══════════ 본편에 넣을 글 ══════════
+// rooms: 색인(index.json)의 항목들. 출처가 이 채팅인 방만 넘어온다.
+export function buildInjection(rooms, { storyTime = null, limit = 8 } = {}) {
+  const open = rooms.filter((r) => r.status === 'open');
+  const closed = rooms.filter((r) => r.status === 'closed' && r.memoryMode !== 'off').sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0)).slice(0, limit);
+  if (!open.length && !closed.length) return '';
+  const lines = ['<together>', '[투게더 — 본편 밖 놀이 자리에서 실제로 함께 있었던 일. 함께 앉았던 인물은 이 일을 기억한다. 언급은 자연스러울 때만.]'];
+  for (const r of open) lines.push(`진행 중: ${r.title} — ${r.seatNames.join('·')}${r.status_line ? ` (${r.status_line})` : ''}`);
+  if (closed.length) lines.push('지난 놀이:');
+  for (const r of closed) {
+    const when = r.story?.startAt != null ? `${fmtLabel(r.story.startAt)}${r.story.endAt != null ? `~${fmtHM(r.story.endAt)}` : ''}` : '';
+    const m = r.memory || {};
+    if (r.memoryMode === 'line' || !(m.result || m.scenes?.length || m.feelings?.length)) { lines.push(`- ${when ? `(${when}) ` : ''}${m.line || r.title}`); continue; }
+    lines.push(`- ${when ? `(${when}) ` : ''}${r.title} — ${r.seatNames.join('·')}`);
+    if (m.result) lines.push(`  결과: ${m.result}`);
+    for (const s of m.scenes || []) lines.push(`  장면: ${s}`);
+    for (const f of m.feelings || []) lines.push(`  ${f.name}: ${f.text}`);
+    for (const h of m.hooks || []) lines.push(`  남은 말거리: ${h}`);
+  }
+  const lastEnd = closed.map((r) => r.story?.endAt).filter((x) => x != null).sort((a, b) => b - a)[0];
+  if (lastEnd != null && (storyTime == null || storyTime < lastEnd)) lines.push(`시간: 마지막 놀이가 ${fmtLabel(lastEnd)}에 끝났다. 본편은 그 뒤에서 이어진다(시간 줄을 그에 맞게).`);
+  lines.push('</together>');
+  return lines.join('\n');
+}
+
+// ══════════ 모델 메시지 ══════════
+export const PROMPTS = {
+  seat: `You are {{name}}, sitting at a casual game table with people you know, playing {{game}}. This happens outside the main story but it is real: you are the same person (personality, speech style, relationships, what you know).
+Play the way this person would — competitive, careless, petty, generous, showing off — not like an optimal engine. React honestly to luck and to the others.
+Reply with ONLY one JSON object:
+{"choice": "<one option id from the list, or empty if no choice is asked>", "say": "<what you say out loud at the table, Korean, natural speech, 0-2 short sentences; empty if you'd stay quiet>", "mood": "<one Korean word>", "aside": "<private thought, Korean, one short sentence>"}
+Never speak for other people, never narrate the dice or invent results.`,
+  flow: `Summarize the older part of a game table log into 3-6 short Korean lines: how the game went, who led, notable moments, the mood and jokes between people. Keep names. Output only the lines, each starting with "- ".`,
+  close: `A game session at a table has ended. From the table summary and log, write the memory that the people at the table will keep. Output ONLY JSON:
+{"line": "<one Korean line: when-ish, who, game, result, one memorable detail>", "result": "<Korean, who won / how it ended>", "scenes": ["<1-3 memorable moments, Korean, one sentence each>"], "feelings": [{"name": "<person>", "text": "<how they feel after the game, toward whom, Korean, one sentence>"}], "hooks": ["<0-2 things that may come up later: rematch promise, a bet, a teasing point>"]}
+Base everything on the log. Do not invent events.`,
+};
+const fill = (t, vars) => t.replace(/\{\{(\w+)\}\}/g, (_, k) => (vars[k] ?? ''));
+export function buildSeatMessages({ room, seat, card = '', rel = '', past = [], board = '', task, recent = 24, trackers = [] }) {
+  const sys = fill(PROMPTS.seat, { name: seat.name, game: GAMES[room.game]?.name || room.game });
+  const others = room.seats.filter((s) => s.id !== seat.id).map((s) => s.name).join(', ');
+  const log = room.log.slice(-recent).map((l) => logLine(room, l)).filter(Boolean);
+  const u = [
+    `[너] ${seat.name}${card ? `\n${card}` : ''}`,
+    `[같이 앉은 사람] ${others}${rel ? `\n관계: ${rel}` : ''}`,
+    room.story?.place ? `[장소] ${room.story.place}${room.story.startAt != null ? ` · 시작 ${fmtLabel(room.story.startAt)}` : ''}` : '',
+    past.length ? `[지난 놀이 기억]\n${past.map((p) => `- ${p}`).join('\n')}` : '',
+    room.flow.length ? `[앞부분 흐름]\n${room.flow.join('\n')}` : '',
+    log.length ? `[최근 기록]\n${log.join('\n')}` : '',
+    trackers.length ? `[트래커]\n${trackers.map((t) => `${t.name}: ${t.value}`).join('\n')}` : '',
+    board ? `[판]\n${board}` : '',
+    `[지금 할 일]\n${task}`,
+  ].filter(Boolean).join('\n\n');
+  return [{ role: 'system', content: sys }, { role: 'user', content: u }];
+}
+export function buildFlowMessages(room, lines) {
+  return [{ role: 'system', content: PROMPTS.flow }, { role: 'user', content: `${GAMES[room.game]?.name || room.game} — ${room.seats.map((s) => s.name).join(', ')}\n${room.flow.length ? `이미 정리된 흐름:\n${room.flow.join('\n')}\n\n` : ''}정리할 기록:\n${lines.join('\n')}` }];
+}
+export function buildCloseMessages(room, resultText) {
+  const log = room.log.slice(room.flowedUpto).map((l) => logLine(room, l)).filter(Boolean).slice(-80);
+  return [{ role: 'system', content: PROMPTS.close }, { role: 'user', content: `${GAMES[room.game]?.name || room.game} — ${room.seats.map((s) => s.name).join(', ')}${room.story?.place ? ` @${room.story.place}` : ''}\n결과(엔진): ${resultText}\n${room.flow.length ? `흐름:\n${room.flow.join('\n')}\n` : ''}마지막 기록:\n${log.join('\n')}` }];
+}
+// 느슨한 JSON 읽기: 코드 울타리·앞뒤 글이 있어도, 깨졌으면 칸별로 긁어 온다
+export function parseLoose(text) {
+  const t = String(text || '').replace(/```(?:json)?/gi, '').trim();
+  const a = t.indexOf('{'), b = t.lastIndexOf('}');
+  if (a >= 0 && b > a) { try { const o = JSON.parse(t.slice(a, b + 1)); if (o && typeof o === 'object') return o; } catch {} }
+  const out = {};
+  for (const k of ['choice', 'say', 'mood', 'aside', 'line', 'result']) {
+    const m = t.match(new RegExp(`"${k}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`));
+    if (m) { try { out[k] = JSON.parse(`"${m[1]}"`); } catch { out[k] = m[1]; } }
+  }
+  if (!Object.keys(out).length && t && !t.startsWith('{')) out.say = cut(t, 120);
+  return out;
+}
+export const cleanSay = (s) => cut(String(s || '').replace(/^["“”']+|["“”']+$/g, ''), 160);
+
+
+// 투게더 화면. 2026-12-08 Claude.
+// 창: 넓은 화면은 떠 있는 창(createFloatWidget), 좁은 화면은 앱 화면 전체(mountApp), 안 되면 오른쪽 붙이기(dock).
+// 열기: 입력창 부가 버튼 「투게더」 / 서랍 탭 「투게더」(설정·지난 방 기억·본편에 넣는 글 보기).
+
+function el(tag, props = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'class') node.className = v;
+    else if (k === 'text') node.textContent = v;
+    else if (k === 'html') node.innerHTML = v; // 우리 코드의 고정 SVG에만 쓴다
+    else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+    else if (k === 'style') node.setAttribute(k, v);
+    else if (k in node) { try { node[k] = v; } catch { node.setAttribute(k, v); } } else node.setAttribute(k, v);
+  }
+  for (const c of [].concat(children)) if (c !== null && c !== undefined && c !== false) node.append(c);
+  return node;
+}
+const SVGNS = 'http://www.w3.org/2000/svg';
+function sv(tag, attrs = {}, children = []) {
+  const n = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) if (v != null) { if (k === 'text') n.textContent = v; else n.setAttribute(k, v); }
+  for (const c of [].concat(children)) if (c) n.append(c);
+  return n;
+}
+const ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 3l18 18M21 3L3 21"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/></svg>';
+const MODE_LABEL = { summary: '요약', line: '한 줄', off: '끄기' };
+const SCOPE_LABEL = { all: '모두', seat: '한 자리', hidden: '숨김' };
+
+const CSS = `
+.tw-root{width:100%;height:100%;display:flex;flex-direction:column;background:#17181c;color:#e9e9ee;font:14px/1.45 system-ui,-apple-system,'Segoe UI','Malgun Gothic',sans-serif;border-radius:14px;overflow:hidden}
+.tw-root *{box-sizing:border-box}
+.tw-bar{display:flex;align-items:center;gap:8px;padding:9px 12px;background:#22242b;border-bottom:1px solid #2f3139;cursor:move;user-select:none}
+.tw-bar b{font-size:15px}.tw-bar .sp{flex:1}.tw-bar small{color:#9aa0ac}
+.tw-btn{border:1px solid #3a3d47;background:#2a2d36;color:#e9e9ee;border-radius:8px;padding:5px 10px;cursor:pointer;font:inherit;font-size:13px}
+.tw-btn:hover{background:#343844}.tw-btn.pri{background:#e8554e;border-color:#e8554e;color:#fff}.tw-btn.pri:hover{background:#f06a63}
+.tw-btn.on{background:#3b82f6;border-color:#3b82f6;color:#fff}.tw-btn:disabled{opacity:.45;cursor:default}
+.tw-body{flex:1;min-height:0;overflow:auto;padding:12px}
+.tw-err{background:#5a1f1f;color:#ffd6d6;padding:6px 10px;border-radius:8px;margin:0 0 8px}
+.tw-h{font-size:12px;color:#9aa0ac;margin:12px 0 6px;letter-spacing:.02em}
+.tw-card{background:#20222a;border:1px solid #2f3139;border-radius:10px;padding:10px;margin:0 0 8px}
+.tw-card .t{font-weight:600}.tw-card .m{color:#9aa0ac;font-size:12px}
+.tw-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.tw-seg{display:inline-flex;border:1px solid #3a3d47;border-radius:8px;overflow:hidden}.tw-seg button{border:0;background:#2a2d36;color:#cfd2da;padding:3px 9px;cursor:pointer;font:inherit;font-size:12px}.tw-seg button.on{background:#3b82f6;color:#fff}
+.tw-game{display:flex;height:100%;min-height:0}
+.tw-left{flex:0 0 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:10px;gap:8px}
+.tw-board{background:#e9d7b0;border-radius:12px;box-shadow:inset 0 0 0 3px #b8925a}
+.tw-right{flex:1;min-width:260px;display:flex;flex-direction:column;border-left:1px solid #2f3139;min-height:0}
+.tw-seats{display:flex;flex-wrap:wrap;gap:6px;padding:8px}
+.tw-seat{flex:1 1 140px;border:2px solid transparent;border-radius:10px;padding:6px 8px;background:#20222a;position:relative}
+.tw-seat.turn{border-color:#f2b233}.tw-seat .nm{font-weight:600;display:flex;gap:6px;align-items:center}.tw-seat .dot{width:10px;height:10px;border-radius:50%}
+.tw-seat .bub{margin-top:4px;background:#2c2f39;border-radius:8px;padding:4px 7px;font-size:12.5px}.tw-seat .think{color:#f2b233;font-size:12px}
+.tw-tabs{display:flex;gap:4px;padding:0 8px}.tw-tabs button{flex:1}
+.tw-log{flex:1;min-height:0;overflow:auto;padding:8px 10px;font-size:13px}
+.tw-log div{padding:2px 0}.tw-log .say{color:#fff}.tw-log .say b{color:#f2b233}.tw-log .game{color:#aab1bf}.tw-log .sys{color:#7c8494;font-style:italic}.tw-log .win{color:#f2b233;font-weight:700}.tw-log .chat b{color:#7fb3ff}
+.tw-act{border-top:1px solid #2f3139;padding:8px;display:flex;flex-direction:column;gap:6px}
+.tw-opts{display:flex;flex-direction:column;gap:4px;max-height:150px;overflow:auto}.tw-opts button{text-align:left}
+.tw-in{display:flex;gap:6px}.tw-in input,.tw-in textarea,.tw-f input,.tw-f select,.tw-f textarea{flex:1;background:#121317;border:1px solid #3a3d47;color:#e9e9ee;border-radius:8px;padding:6px 8px;font:inherit}
+.tw-f{display:flex;flex-direction:column;gap:4px;margin:0 0 8px}.tw-f label{font-size:12px;color:#9aa0ac}
+.tw-res{font-size:13px;color:#cfd2da}.tw-chip{display:inline-block;background:#3b3f4b;border-radius:6px;padding:1px 7px;margin:0 3px 0 0}
+.tw-big{font-size:30px;font-weight:800;fill:#7a2e14}
+.tw-tr{border:1px solid #2f3139;border-radius:8px;padding:6px;margin:0 0 6px}.tw-tr textarea{width:100%;min-height:54px}
+@media (max-width:760px){.tw-game{flex-direction:column}.tw-right{border-left:0;border-top:1px solid #2f3139}.tw-left{padding:6px}}
+`;
+
+export function setup(ctx) {
+  // ── 백엔드 요청 ──
+  const waits = new Map();
+  let seq = 0;
+  const offBack = ctx.onBackendMessage((msg) => {
+    if (!msg) return;
+    if (!msg.requestId) {
+      if (msg.type === 'changed' && msg.roomId === S.roomId) refreshRoomSoon();
+      if (msg.type === 'error' && msg.roomId === S.roomId) { S.error = String(msg.error || '실패'); render(); }
+      return;
+    }
+    const w = waits.get(msg.requestId);
+    if (!w) return;
+    waits.delete(msg.requestId);
+    if (msg.ok) w.resolve(msg); else w.reject(new Error(msg.error || '실패'));
+  });
+  const ask = (type, extra = {}, timeout = 60000) => new Promise((resolve, reject) => {
+    const requestId = `tw${Date.now()}_${seq++}`;
+    waits.set(requestId, { resolve, reject });
+    ctx.sendToBackend({ requestId, type, ...extra });
+    setTimeout(() => { if (waits.delete(requestId)) reject(new Error('응답 없음')); }, timeout);
+  });
+
+  // ── 상태 ──
+  const S = { closing: null, chatId: '', st: null, roomId: '', room: null, view: 'lobby', tab: 'log', error: '', busy: false, all: false, peek: false, form: { game: 'yut', seats: [], pieces: 4, title: '' }, draft: '', trDraft: null, books: null, entries: null, bookId: '', conns: null, preview: '' };
+  const activeChatId = () => { try { return ctx.getActiveChat?.()?.chatId || ''; } catch { return ''; } };
+  const fail = (e) => { S.error = e?.message || String(e); S.busy = false; render(); drawer.render(); };
+  async function refresh() {
+    S.chatId = activeChatId();
+    try { S.st = await ask('state', { chatId: S.chatId }); } catch (e) { fail(e); return; }
+    if (S.roomId) await refreshRoom();
+    render(); drawer.render();
+  }
+  async function refreshRoom() {
+    if (!S.roomId) return;
+    try { const r = await ask('room', { roomId: S.roomId }); S.room = r.room; } catch (e) { S.roomId = ''; S.room = null; S.view = 'lobby'; S.error = e.message; }
+  }
+  let rt = null;
+  const refreshRoomSoon = () => { clearTimeout(rt); rt = setTimeout(async () => { await refreshRoom(); render(); }, 150); };
+  const act = async (type, extra = {}, after) => {
+    if (S.busy) return;
+    S.busy = true; S.error = ''; render();
+    try { const r = await ask(type, extra, 180000); if (r.room) S.room = r.room; after?.(r); } catch (e) { S.error = e.message; }
+    S.busy = false; render();
+  };
+  const enter = async (id) => { S.roomId = id; S.view = 'room'; S.tab = 'log'; S.trDraft = null; S.room = null; await refreshRoom(); render(); };
+
+  // ══════════ 창 ══════════
+  const root = el('div', { class: 'tw-root' });
+  const removeStyle = typeof ctx.dom?.addStyle === 'function' ? ctx.dom.addStyle(CSS) : null;
+  let win = null;
+  const narrow = () => window.innerWidth < 760;
+  try {
+    if (narrow() && typeof ctx.ui.mountApp === 'function') {
+      const m = ctx.ui.mountApp({ className: 'tw-mount', position: 'app-overlay' });
+      m.root.append(el('div', { style: 'position:fixed;inset:0;display:flex;z-index:9989' }, [root]));
+      if (!removeStyle) m.root.append(el('style', { text: CSS }));
+      m.setVisible(false);
+      let vis = false;
+      win = { show: () => { vis = true; m.setVisible(true); }, hide: () => { vis = false; m.setVisible(false); }, visible: () => vis, destroy: () => m.destroy() };
+    } else {
+      const w = Math.min(1040, window.innerWidth - 40), h = Math.min(720, window.innerHeight - 40);
+      const fw = ctx.ui.createFloatWidget({ width: w, height: h, initialPosition: { x: Math.max(8, Math.round((window.innerWidth - w) / 2)), y: Math.max(8, Math.round((window.innerHeight - h) / 2)) }, snapToEdge: false, tooltip: '투게더', chromeless: true, touchScrollMode: 'native' });
+      fw.root.append(el('div', { style: `width:${w}px;height:${h}px` }, [root]));
+      if (!removeStyle) fw.root.append(el('style', { text: CSS }));
+      fw.setVisible(false);
+      win = { show: () => fw.setVisible(true), hide: () => fw.setVisible(false), visible: () => fw.isVisible(), destroy: () => fw.destroy() };
+    }
+  } catch {
+    try {
+      const p = ctx.ui.requestDockPanel({ edge: 'right', title: '투게더', size: 520, minSize: 360, maxSize: 900, resizable: true, startCollapsed: true });
+      p.root.append(root);
+      if (!removeStyle) p.root.append(el('style', { text: CSS }));
+      win = { show: () => p.expand(), hide: () => p.collapse(), visible: () => !p.isCollapsed(), destroy: () => p.destroy?.() };
+    } catch { win = null; }
+  }
+  for (const ev of ['pointerdown', 'mousedown', 'touchstart']) root.addEventListener(ev, (e) => { if (!e.target.closest?.('.tw-bar') || e.target.closest?.('button')) e.stopPropagation(); }, { passive: true });
+  const toggle = (force) => {
+    if (!win) return;
+    const open = force ?? !win.visible();
+    if (open) { win.show(); refresh(); } else win.hide();
+  };
+
+  // ── 그리기 ──
+  function render() {
+    const a = document.activeElement;
+    const key = root.contains(a) ? a?.dataset?.k : '';
+    const caret = key ? [a.selectionStart, a.selectionEnd] : null;
+    root.replaceChildren(bar(), el('div', { class: 'tw-body', style: S.view === 'room' ? 'padding:0;overflow:hidden' : '' }, [
+      S.error ? el('div', { class: 'tw-err', style: S.view === 'room' ? 'margin:8px' : '', text: S.error }) : null,
+      S.view === 'room' ? roomView() : S.view === 'new' ? newView() : lobbyView(),
+    ]));
+    if (key) { const n = root.querySelector(`[data-k="${key}"]`); if (n) { n.focus(); try { n.setSelectionRange(caret[0], caret[1]); } catch {} } }
+  }
+  function bar() {
+    const room = S.view === 'room' ? S.room : null;
+    return el('div', { class: 'tw-bar' }, [
+      S.view !== 'lobby' ? el('button', { class: 'tw-btn', text: '← 방 목록', onclick: () => { S.view = 'lobby'; S.roomId = ''; S.room = null; S.error = ''; refresh(); } }) : null,
+      el('b', { text: room ? room.title : '투게더' }),
+      room ? el('small', { text: [room.story?.place, room.story?.startAt != null ? fmtLabel(room.story.startAt) : '', room.status === 'closed' ? '닫힌 방' : ''].filter(Boolean).join(' · ') }) : el('small', { text: S.st?.chatName ? `— ${S.st.chatName}` : '' }),
+      el('span', { class: 'sp' }),
+      el('button', { class: 'tw-btn', text: '✕', title: '창 닫기(방은 그대로)', onclick: () => toggle(false) }),
+    ]);
+  }
+
+  // ── 방 목록 ──
+  function lobbyView() {
+    const st = S.st;
+    if (!st) return el('div', { text: '불러오는 중…' });
+    const mine = st.rooms.filter((r) => S.all || r.originChatId === S.chatId);
+    const open = mine.filter((r) => r.status === 'open');
+    const closed = mine.filter((r) => r.status === 'closed');
+    return el('div', {}, [
+      el('div', { class: 'tw-row' }, [
+        el('button', { class: 'tw-btn pri', text: '＋ 새 방 열기', disabled: !st.chatId, onclick: () => { S.view = 'new'; S.form = { game: 'yut', seats: [], pieces: 4, title: '' }; render(); } }),
+        !st.chatId ? el('span', { class: 'm', text: '채팅을 열면 그 채팅의 사람들과 방을 열 수 있어요.' }) : null,
+        el('span', { class: 'sp', style: 'flex:1' }),
+        el('label', { class: 'm' }, [el('input', { type: 'checkbox', checked: S.all, onchange: (e) => { S.all = e.target.checked; render(); } }), ' 다른 채팅의 방도 보기']),
+      ]),
+      el('div', { class: 'tw-h', text: `열린 방 ${open.length}` }),
+      ...open.map((r) => el('div', { class: 'tw-card' }, [
+        el('div', { class: 't', text: `${r.title} — ${r.seatNames.join('·')}` }),
+        el('div', { class: 'm', text: [r.status_line, S.all ? r.originChatName : ''].filter(Boolean).join(' · ') }),
+        el('div', { class: 'tw-row', style: 'margin-top:6px' }, [el('button', { class: 'tw-btn pri', text: '들어가기', onclick: () => enter(r.id) })]),
+      ])),
+      el('div', { class: 'tw-h', text: `지난 방 ${closed.length} — 본편에 넣을 기억: 요약 / 한 줄 / 끄기` }),
+      ...closed.map((r) => memoryCard(r)),
+    ]);
+  }
+  function memoryCard(r) {
+    const m = r.memory || {};
+    return el('div', { class: 'tw-card' }, [
+      el('div', { class: 't', text: `${r.title} — ${r.seatNames.join('·')}` }),
+      el('div', { class: 'm', text: [r.story?.startAt != null ? `${fmtLabel(r.story.startAt)}${r.story.endAt != null ? `~${fmtHM(r.story.endAt)}` : ''}` : '', r.story?.minutes ? fmtSpan(r.story.minutes) : '', S.all ? r.originChatName : ''].filter(Boolean).join(' · ') }),
+      el('div', { style: 'margin:6px 0' }, [m.line || '']),
+      r.memoryMode === 'summary' ? el('div', { class: 'm' }, [
+        m.result ? el('div', { text: `결과: ${m.result}` }) : null,
+        ...(m.scenes || []).map((x) => el('div', { text: `장면: ${x}` })),
+        ...(m.feelings || []).map((f) => el('div', { text: `${f.name}: ${f.text}` })),
+        ...(m.hooks || []).map((x) => el('div', { text: `남은 말거리: ${x}` })),
+      ]) : null,
+      el('div', { class: 'tw-row', style: 'margin-top:6px' }, [
+        modeSeg(r),
+        el('button', { class: 'tw-btn', text: '기록 보기', onclick: () => enter(r.id) }),
+        el('button', { class: 'tw-btn', text: '지우기', onclick: async () => { if (!(await confirmBox(`「${r.title}」 방과 기억을 지울까요?`))) return; try { await ask('deleteRoom', { roomId: r.id }); await refresh(); } catch (e) { fail(e); } } }),
+      ]),
+    ]);
+  }
+  function modeSeg(r) {
+    return el('span', { class: 'tw-seg' }, ['summary', 'line', 'off'].map((k) => el('button', { class: r.memoryMode === k ? 'on' : '', text: MODE_LABEL[k], onclick: async () => { try { await ask('setMemory', { roomId: r.id, mode: k }); await refresh(); } catch (e) { fail(e); } } })));
+  }
+
+  // ── 새 방 ──
+  function newView() {
+    const st = S.st, f = S.form;
+    const g = GAMES[f.game];
+    return el('div', {}, [
+      el('div', { class: 'tw-h', text: '게임' }),
+      el('div', { class: 'tw-row' }, Object.entries(GAMES).map(([k, x]) => el('button', { class: `tw-btn ${f.game === k ? 'on' : ''}`, disabled: !x.ready, text: `${x.name}${x.ready ? '' : ' (준비 중)'}`, onclick: () => { f.game = k; render(); } }))),
+      el('div', { class: 'tw-h', text: `같이 앉을 사람 (나 = ${st.personaName}, ${g.min - 1}~${g.max - 1}명 고르기)` }),
+      st.candidates.length ? el('div', { class: 'tw-row' }, st.candidates.map((c) => el('label', { class: 'tw-card', style: 'margin:0;padding:6px 10px;cursor:pointer' }, [
+        el('input', { type: 'checkbox', checked: f.seats.includes(c.characterId), onchange: (e) => { f.seats = e.target.checked ? [...f.seats, c.characterId] : f.seats.filter((x) => x !== c.characterId); render(); } }),
+        ` ${c.name}`, c.from === 'story' ? el('span', { class: 'm', text: ' (스토리그룹)' }) : null,
+      ]))) : el('div', { class: 'm', text: '이 채팅에 캐릭터가 없어요.' }),
+      f.game === 'yut' ? el('div', { class: 'tw-f', style: 'max-width:240px;margin-top:10px' }, [el('label', { text: '말 수' }), el('select', { onchange: (e) => { f.pieces = Number(e.target.value); } }, [2, 3, 4].map((n) => el('option', { value: n, selected: f.pieces === n, text: `${n}개씩` })))]) : null,
+      el('div', { class: 'tw-f', style: 'max-width:360px' }, [el('label', { text: '방 이름(비우면 게임 이름)' }), el('input', { value: f.title, oninput: (e) => { f.title = e.target.value; } })]),
+      el('div', { class: 'tw-row' }, [
+        el('button', { class: 'tw-btn pri', text: S.busy ? '여는 중…' : '방 열기', disabled: S.busy, onclick: () => act('open', { chatId: S.chatId, game: f.game, seats: f.seats, pieces: f.pieces, title: f.title }, (r) => { S.roomId = r.room.id; S.view = 'room'; refresh(); }) }),
+        el('button', { class: 'tw-btn', text: '취소', onclick: () => { S.view = 'lobby'; render(); } }),
+      ]),
+    ]);
+  }
+
+  // ── 방 ──
+  function roomView() {
+    const r = S.room;
+    if (!r) return el('div', { style: 'padding:12px', text: '불러오는 중…' });
+    const size = Math.max(260, Math.min(460, (root.clientHeight || 620) - 130, narrow() ? window.innerWidth - 40 : 460));
+    return el('div', { class: 'tw-game' }, [
+      el('div', { class: 'tw-left' }, [board(r, size), resultLine(r)]),
+      el('div', { class: 'tw-right' }, [
+        el('div', { class: 'tw-seats' }, r.seats.map((s) => seatCard(r, s))),
+        el('div', { class: 'tw-tabs' }, [['log', '기록'], ['tracker', `트래커${r.trackers.length ? ` ${r.trackers.length}` : ''}`], ...(r.status === 'closed' ? [['memory', '기억']] : [])].map(([k, t]) => el('button', { class: `tw-btn ${S.tab === k ? 'on' : ''}`, text: t, onclick: () => { S.tab = k; render(); } }))),
+        S.tab === 'tracker' ? trackerView(r) : S.tab === 'memory' ? el('div', { class: 'tw-log' }, [memoryCard(S.st?.rooms.find((x) => x.id === r.id) || r)]) : logView(r),
+        actions(r),
+      ]),
+    ]);
+  }
+  function seatCard(r, s) {
+    const st = r.state;
+    const pl = st?.players.find((p) => p.seat === s.id);
+    const turn = st && r.status === 'open' && st.phase !== 'over' && st.players[st.turn]?.seat === s.id;
+    const say = r.says?.[s.id];
+    return el('div', { class: `tw-seat ${turn ? 'turn' : ''}` }, [
+      el('div', { class: 'nm' }, [el('span', { class: 'dot', style: `background:${s.color}` }), s.name, s.me ? el('span', { class: 'm', text: '(나)' }) : null]),
+      pl ? el('div', { class: 'm', text: `대기 ${pl.pos.filter((x) => x === 'home').length} · 남 ${pl.pos.filter((x) => x === 'done').length}/${st.pieces}` }) : null,
+      r.thinking === s.id ? el('div', { class: 'think', text: '생각 중…' }) : say ? el('div', { class: 'bub', text: `${say.text}${say.mood ? ` (${say.mood})` : ''}` }) : null,
+    ]);
+  }
+  function logView(r) {
+    const box = el('div', { class: 'tw-log' }, [
+      r.flow.length ? el('div', { class: 'sys', text: `앞부분 흐름: ${r.flow.join(' ')}` }) : null,
+      ...r.log.map((l) => {
+        const who = r.seats.find((s) => s.id === l.seat);
+        if (l.kind === 'say' || l.kind === 'chat') return el('div', { class: l.kind }, [el('b', { text: `${who?.name || ''}: ` }), l.text]);
+        return el('div', { class: l.kind, text: l.text });
+      }),
+    ]);
+    setTimeout(() => { box.scrollTop = box.scrollHeight; }, 0);
+    return box;
+  }
+  function resultLine(r) {
+    const st = r.state;
+    if (!st) return null;
+    return el('div', { class: 'tw-res' }, [
+      st.results.length ? el('span', {}, ['남은 결과: ', ...st.results.map((x) => el('span', { class: 'tw-chip', text: x.n }))]) : null,
+      r.status === 'closed' ? el('span', { text: r.result }) : st.phase === 'over' ? el('span', { text: '판이 끝났어요 — 「마무리」로 방을 닫으면 기억이 남아요.' }) : null,
+    ]);
+  }
+  function board(r, size) {
+    const st = r.state;
+    const svg = sv('svg', { viewBox: '0 0 100 100', width: size, height: size, class: 'tw-board' });
+    const ln = (a, b) => sv('line', { x1: YUT_POS[a][0], y1: YUT_POS[a][1], x2: YUT_POS[b][0], y2: YUT_POS[b][1], stroke: '#8a6a3a', 'stroke-width': 0.6 });
+    svg.append(sv('rect', { x: 10, y: 10, width: 80, height: 80, fill: 'none', stroke: '#8a6a3a', 'stroke-width': 0.6 }), ln('o5', 'o15'), ln('o10', 'o0'));
+    for (const [n, [x, y]] of Object.entries(YUT_POS)) {
+      const big = ['o0', 'o5', 'o10', 'o15', 'c'].includes(n);
+      svg.append(sv('circle', { cx: x, cy: y, r: big ? 3.6 : 2.3, fill: big ? '#f6ead0' : '#fbf3df', stroke: '#8a6a3a', 'stroke-width': 0.5 }, [sv('title', { text: nodeName(n) })]));
+    }
+    svg.append(sv('text', { x: 90, y: 97.5, 'text-anchor': 'middle', 'font-size': 3, fill: '#7a5a2a', text: '출발·참먹이' }));
+    if (st) {
+      for (const p of st.players) {
+        const seat = r.seats.find((s) => s.id === p.seat);
+        const g = new Map();
+        p.pos.forEach((x) => { if (x !== 'home' && x !== 'done') g.set(x, (g.get(x) || 0) + 1); });
+        for (const [n, k] of g) {
+          const [x, y] = YUT_POS[n];
+          svg.append(sv('circle', { cx: x, cy: y, r: 3.3, fill: seat?.color || '#555', stroke: '#fff', 'stroke-width': 0.7 }, [sv('title', { text: `${seat?.name} ${k}개 — ${nodeName(n)}` })]));
+          if (k > 1) svg.append(sv('text', { x, y: y + 1.3, 'text-anchor': 'middle', 'font-size': 3.6, 'font-weight': 700, fill: '#fff', text: String(k) }));
+        }
+      }
+      const last = st.last;
+      if (last?.type === 'throw' && r.status === 'open') {
+        const who = r.seats.find((s) => s.id === last.seat);
+        svg.append(sv('text', { x: 50, y: 33, 'text-anchor': 'middle', class: 'tw-big', 'font-size': 9, text: last.r }), sv('text', { x: 50, y: 39, 'text-anchor': 'middle', 'font-size': 3.4, fill: '#7a5a2a', text: who?.name || '' }));
+      }
+    }
+    return svg;
+  }
+  function actions(r) {
+    const st = r.state;
+    const box = el('div', { class: 'tw-act' });
+    if (r.status === 'open' && st) {
+      const cur = r.seats.find((s) => s.id === st.players[st.turn]?.seat);
+      if (st.phase === 'over') box.append(el('div', { class: 'tw-res', text: '판 끝!' }));
+      else if (r.myTurn && st.phase === 'throw') box.append(el('button', { class: 'tw-btn pri', style: 'font-size:16px;padding:8px', text: S.busy ? '…' : '🎲 윷 던지기', disabled: S.busy, onclick: () => act('throw', { roomId: r.id }) }));
+      else if (r.myTurn && st.phase === 'move') box.append(el('div', { class: 'tw-opts' }, r.options.map((o) => el('button', { class: 'tw-btn', text: o.label, disabled: S.busy, onclick: () => act('move', { roomId: r.id, optId: o.id }) }))));
+      else box.append(el('div', { class: 'tw-row' }, [
+        el('span', { class: 'tw-res', text: r.thinking ? `${r.seats.find((s) => s.id === r.thinking)?.name || ''} 생각 중…` : `${cur?.name || ''} 차례` }),
+        !r.running ? el('button', { class: 'tw-btn', text: '계속 진행', onclick: () => act('nudge', { roomId: r.id }) }) : null,
+      ]));
+      box.append(el('div', { class: 'tw-in' }, [
+        el('input', { 'data-k': 'chat', placeholder: '테이블에 한마디 (이름을 부르거나 물으면 바로 대답)', value: S.draft, oninput: (e) => { S.draft = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) sendChat(r); } }),
+        el('button', { class: 'tw-btn', text: '말하기', disabled: S.busy, onclick: () => sendChat(r) }),
+        el('button', { class: 'tw-btn', text: '마무리', title: '방을 닫고 기억을 남겨요', onclick: () => { S.closing = String(Math.max(10, (st.turns || 0) * (S.st?.settings?.minutesPerTurn ?? 1))); render(); } }),
+      ]));
+      if (S.closing != null) box.append(el('div', { class: 'tw-card', style: 'margin:0' }, [
+        el('div', { class: 'm', text: '방을 닫으면 기억 묶음을 만들어 본편에 넘겨요(모델 1회). 이 놀이에 흐른 이야기 시간:' }),
+        el('div', { class: 'tw-in', style: 'margin-top:6px' }, [
+          el('input', { 'data-k': 'mins', type: 'number', min: 0, value: S.closing, oninput: (e) => { S.closing = e.target.value; } }), el('span', { class: 'tw-res', text: '분' }),
+          el('button', { class: 'tw-btn pri', text: S.busy ? '정리 중…' : '마무리', disabled: S.busy, onclick: () => { const m = Number(S.closing); S.closing = null; act('close', { roomId: r.id, minutes: Number.isFinite(m) ? m : null }, () => { S.tab = 'memory'; refresh(); }); } }),
+          el('button', { class: 'tw-btn', text: '취소', onclick: () => { S.closing = null; render(); } }),
+        ]),
+      ]));
+    } else if (r.status === 'closed') {
+      box.append(el('div', { class: 'tw-row' }, [el('span', { class: 'tw-res', text: '본편에 넣을 기억:' }), modeSeg(r)]));
+    }
+    return box;
+  }
+  const sendChat = (r) => { const t = S.draft.trim(); if (!t) return; S.draft = ''; act('chat', { roomId: r.id, text: t }); };
+  // ── 트래커 ──
+  function trackerView(r) {
+    if (!S.trDraft) S.trDraft = r.trackers.map((t) => ({ ...t }));
+    const list = S.trDraft;
+    const seatOpts = r.seats.map((s) => [s.id, s.name]);
+    const box = el('div', { class: 'tw-log' }, [
+      el('div', { class: 'm', style: 'margin-bottom:6px', text: '판 밖에서 들고 다닐 값(소지금·카드·시트·진행 표시 …). 모두 = 모든 자리가 봄 / 한 자리 = 그 자리만 / 숨김 = 진행 AI만.' }),
+      el('label', { class: 'm' }, [el('input', { type: 'checkbox', checked: S.peek, onchange: (e) => { S.peek = e.target.checked; render(); } }), ' 숨김 내용 보기']),
+      ...list.map((t, i) => el('div', { class: 'tw-tr' }, [
+        el('div', { class: 'tw-row' }, [
+          el('input', { 'data-k': `tn${i}`, value: t.name, style: 'flex:1;background:#121317;border:1px solid #3a3d47;color:#e9e9ee;border-radius:6px;padding:4px 6px', oninput: (e) => { t.name = e.target.value; } }),
+          el('select', { onchange: (e) => { const v = e.target.value; if (v.startsWith('seat:')) { t.scope = 'seat'; t.seat = v.slice(5); } else { t.scope = v; t.seat = ''; } } }, [
+            el('option', { value: 'all', selected: t.scope === 'all', text: '모두' }),
+            ...seatOpts.map(([id, n]) => el('option', { value: `seat:${id}`, selected: t.scope === 'seat' && t.seat === id, text: `자리: ${n}` })),
+            el('option', { value: 'hidden', selected: t.scope === 'hidden', text: '숨김' }),
+          ]),
+          el('button', { class: 'tw-btn', text: '삭제', onclick: () => { list.splice(i, 1); render(); } }),
+        ]),
+        t.scope === 'hidden' && !S.peek ? el('div', { class: 'm', text: '(숨김 — 위에서 「숨김 내용 보기」)' }) : el('textarea', { 'data-k': `tv${i}`, value: t.value, oninput: (e) => { t.value = e.target.value; } }),
+      ])),
+      el('div', { class: 'tw-row' }, [
+        el('button', { class: 'tw-btn', text: '＋ 트래커', onclick: () => { list.push({ id: `t${Date.now().toString(36)}`, name: '새 트래커', scope: 'all', seat: '', value: '' }); render(); } }),
+        el('button', { class: 'tw-btn pri', text: '저장', disabled: S.busy, onclick: () => act('saveTrackers', { roomId: r.id, trackers: list }, () => { S.trDraft = null; }) }),
+        el('button', { class: 'tw-btn', text: '되돌리기', onclick: () => { S.trDraft = null; render(); } }),
+      ]),
+      el('div', { class: 'tw-h', text: '로어북과 잇기 — 형식: 「## 이름 [모두|자리:이름|숨김]」 다음 줄부터 값' }),
+      lorebookLink(r),
+    ]);
+    return box;
+  }
+  function lorebookLink(r) {
+    if (!S.books) return el('button', { class: 'tw-btn', text: '로어북 목록 불러오기', onclick: async () => { try { S.books = (await ask('books')).books; render(); } catch (e) { fail(e); } } });
+    return el('div', {}, [
+      el('div', { class: 'tw-row' }, [
+        el('select', { onchange: async (e) => { S.bookId = e.target.value; S.entries = null; if (S.bookId) { try { S.entries = (await ask('entries', { bookId: S.bookId })).entries; } catch (er) { fail(er); return; } } render(); } }, [el('option', { value: '', text: '로어북 고르기' }), ...S.books.map((b) => el('option', { value: b.id, selected: b.id === S.bookId, text: b.name }))]),
+        S.bookId ? el('button', { class: 'tw-btn', text: '이 책에 새 항목으로 저장', onclick: () => act('exportTrackers', { roomId: r.id, bookId: S.bookId }, async () => { S.entries = (await ask('entries', { bookId: S.bookId })).entries; render(); }) }) : null,
+      ]),
+      ...(S.entries || []).map((e) => el('div', { class: 'tw-row', style: 'margin-top:4px' }, [
+        el('span', { style: 'flex:1', text: `${e.comment || '(이름 없음)'} — ${e.preview}` }),
+        el('button', { class: 'tw-btn', text: '불러오기', onclick: () => act('importTrackers', { roomId: r.id, entryId: e.id }, () => { S.trDraft = null; }) }),
+        el('button', { class: 'tw-btn', text: '덮어쓰기', onclick: async () => { if (await confirmBox(`「${e.comment || e.id}」 항목을 지금 트래커로 덮어쓸까요?`)) act('exportTrackers', { roomId: r.id, bookId: S.bookId, entryId: e.id }); } }),
+      ])),
+    ]);
+  }
+
+  async function confirmBox(message) {
+    try { if (typeof ctx.ui?.showConfirm === 'function') return !!(await ctx.ui.showConfirm({ title: '투게더', message, variant: 'danger', confirmLabel: '확인', cancelLabel: '취소' }))?.confirmed; } catch {}
+    return window.confirm(message);
+  }
+
+  // ══════════ 서랍 탭 ══════════
+  const tab = ctx.ui.registerDrawerTab({ id: 'together-with', title: '투게더', shortName: '투게더', description: '캐릭터들과 같이 노는 방', keywords: ['together', 'game', 'yut', 'trpg', '투게더', '윷놀이', '게임'], headerTitle: '투게더', iconSvg: ICON });
+  const drawerBox = el('div', { class: 'tw-root', style: 'border-radius:0;min-height:100%' });
+  tab.root.append(drawerBox);
+  if (!removeStyle) tab.root.append(el('style', { text: CSS }));
+  const drawer = {
+    render() {
+      const st = S.st;
+      const s = st?.settings;
+      const conns = S.conns || [];
+      const sel = (key, label) => el('div', { class: 'tw-f' }, [el('label', { text: label }), el('select', { onchange: (e) => saveSetting({ [key]: e.target.value }) }, [el('option', { value: '', text: '본편과 같음(기본 연결)' }), ...conns.map((c) => el('option', { value: c.id, selected: s?.[key] === c.id, text: c.name }))])]);
+      const num = (key, label, min, max) => el('div', { class: 'tw-f' }, [el('label', { text: label }), el('input', { type: 'number', min, max, value: s?.[key] ?? '', onchange: (e) => saveSetting({ [key]: Number(e.target.value) }) })]);
+      const pick = (key, label, opts) => el('div', { class: 'tw-f' }, [el('label', { text: label }), el('select', { onchange: (e) => saveSetting({ [key]: e.target.value }) }, opts.map(([v, t]) => el('option', { value: v, selected: s?.[key] === v, text: t })))]);
+      drawerBox.replaceChildren(el('div', { class: 'tw-body' }, [
+        el('button', { class: 'tw-btn pri', style: 'width:100%', text: '투게더 열기', onclick: () => toggle(true) }),
+        S.error ? el('div', { class: 'tw-err', style: 'margin-top:8px', text: S.error }) : null,
+        el('div', { class: 'tw-h', text: '이 채팅의 지난 방 (본편에 넣을 기억)' }),
+        ...(st?.rooms || []).filter((r) => r.originChatId === S.chatId && r.status === 'closed').map((r) => memoryCard(r)),
+        el('div', { class: 'tw-h', text: '설정(모든 방 공통)' }),
+        s ? el('div', {}, [
+          !S.conns ? el('button', { class: 'tw-btn', text: '연결 목록 불러오기', onclick: async () => { try { S.conns = (await ask('connections')).connections; drawer.render(); } catch (e) { fail(e); } } }) : null,
+          S.conns ? sel('connectionId', '캐릭터 AI 연결(짧은 응답 — 싸고 빠른 것 추천)') : el('div', { class: 'm', text: `캐릭터 AI 연결: ${s.connectionId || '본편과 같음'}` }),
+          S.conns ? sel('summaryConnectionId', '정리용 연결(흐름 묶기·마무리 — 비우면 위와 같음)') : null,
+          pick('chatter', '수다', [['normal', '보통 — 잡기·모·승리 때도 한마디'], ['low', '적게 — 고를 때만'], ['off', '끔 — 말없이 둠']]),
+          pick('autoRun', 'AI 차례', [['toMe', '내 차례까지 자동'], ['step', '한 사람씩(계속 진행 버튼)']]),
+          num('minutesPerTurn', '한 차례에 흐르는 이야기 시간(분)', 0, 10),
+          num('flowAt', '흐름으로 묶는 기준(정리 안 된 기록 수)', 30, 400),
+          num('recent', 'AI가 보는 최근 기록 수', 8, 80),
+          num('pastLimit', '같은 사람의 지난 놀이 기억을 몇 개까지 보여 줄지', 0, 8),
+          num('maxTokens', '캐릭터 응답 최대 토큰', 200, 4000),
+        ]) : el('div', { class: 'm', text: '불러오는 중…' }),
+        el('div', { class: 'tw-h', text: '본편에 들어가는 글(지금 채팅)' }),
+        el('button', { class: 'tw-btn', text: '보기', onclick: async () => { try { S.preview = (await ask('preview', { chatId: S.chatId })).text || '(넣을 것 없음)'; drawer.render(); } catch (e) { fail(e); } } }),
+        S.preview ? el('pre', { style: 'white-space:pre-wrap;font-size:12px;background:#121317;padding:8px;border-radius:8px', text: S.preview }) : null,
+      ]));
+    },
+  };
+  const saveSetting = async (patch) => { try { const r = await ask('saveSettings', { settings: patch }); if (S.st) S.st.settings = r.settings; drawer.render(); } catch (e) { fail(e); } };
+  try { tab.onActivate?.(() => { refresh(); }); } catch {}
+
+  // ── 입력창 버튼 ──
+  const action = typeof ctx.ui.registerInputBarAction === 'function' ? ctx.ui.registerInputBarAction({ id: 'together-with', label: '투게더', iconSvg: ICON }) : null;
+  const offAction = action?.onClick?.(() => toggle());
+
+  const offs = [];
+  try { offs.push(ctx.events.on('CHAT_SWITCHED', () => { if (S.view !== 'room') { S.view = 'lobby'; } refresh(); })); } catch {}
+
+  render();
+  drawer.render();
+  refresh();
+
+  return () => {
+    clearTimeout(rt);
+    offBack?.(); offAction?.(); for (const o of offs) { try { o?.(); } catch {} }
+    try { action?.destroy?.(); } catch {}
+    try { tab.destroy?.(); } catch {}
+    try { win?.destroy(); } catch {}
+    try { removeStyle?.(); } catch {}
+  };
+}

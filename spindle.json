@@ -1,0 +1,22 @@
+{
+  "version": "0.1.0",
+  "name": "투게더",
+  "identifier": "together_with",
+  "author": "Ttealo",
+  "description": "채팅 밖에서 방을 열어 캐릭터들과 같이 노는 확장. 지금은 윷놀이. 방을 닫으면 기억 묶음이 본편에 이어져요.",
+  "github": "https://github.com/Ttealo/together-with",
+  "permissions": [
+    "interceptor",
+    "chats",
+    "chat_mutation",
+    "characters",
+    "personas",
+    "world_books",
+    "generation",
+    "ui_panels",
+    "app_manipulation"
+  ],
+  "entry_backend": "dist/backend.js",
+  "entry_frontend": "dist/frontend.js",
+  "minimum_lumiverse_version": "1.2.4"
+}

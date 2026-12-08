@@ -1,0 +1,437 @@
+// 투게더 핵심 로직(화면·호스트와 무관): 이야기 시각, 본편 읽기, 윷놀이 엔진, 방·트래커 정리, 모델 메시지, 본편에 넣을 글.
+// 2026-12-08 Claude. 백엔드·프런트 둘 다 이어 붙여 쓴다(scripts/build.js).
+
+export const clampInt = (v, lo, hi, d) => {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
+};
+export const str = (v, max = 2000) => (typeof v === 'string' ? v : v == null ? '' : String(v)).slice(0, max);
+export const rid = (p = '') => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+export const SEAT_COLORS = ['#e8554e', '#3b82f6', '#f2b233', '#22a06b', '#a35bd6', '#ec6fa8'];
+export const cut = (t, n) => { const x = String(t || '').replace(/\s+/g, ' ').trim(); return x.length > n ? `${x.slice(0, n)}…` : x; };
+
+// ══════════ 이야기 시각 (커넥트폰과 같은 방식: 분 단위 정수, UTC 기준 가상 달력) ══════════
+const WD = ['일', '월', '화', '수', '목', '금', '토'];
+export function mkMin(y, mo, d, h = 0, mi = 0) {
+  const dt = new Date(Date.UTC(2000, mo - 1, d, h, mi));
+  dt.setUTCFullYear(y);
+  const t = dt.getTime();
+  return Number.isFinite(t) ? Math.round(t / 60000) : null;
+}
+export function parts(min) {
+  const dt = new Date(min * 60000);
+  return { y: dt.getUTCFullYear(), mo: dt.getUTCMonth() + 1, d: dt.getUTCDate(), h: dt.getUTCHours(), mi: dt.getUTCMinutes(), wd: dt.getUTCDay() };
+}
+const p2 = (n) => String(n).padStart(2, '0');
+export const fmtHM = (min) => { if (min == null) return ''; const p = parts(min); return `${p2(p.h)}:${p2(p.mi)}`; };
+export const fmtLabel = (min) => { if (min == null) return ''; const p = parts(min); return `${p.mo}/${p.d}(${WD[p.wd]}) ${p2(p.h)}:${p2(p.mi)}`; };
+export const fmtSpan = (m) => {
+  m = Math.max(0, Math.round(m || 0));
+  if (m < 60) return `${m}분`;
+  const h = Math.floor(m / 60), mi = m % 60;
+  return `${h}시간${mi ? ` ${mi}분` : ''}`;
+};
+export function parseStoryTime(text, prev = null) {
+  let s = str(text, 200).replace(/\(.*?\)/g, ' ').trim();
+  if (!s) return null;
+  let ampm = 0;
+  if (/오후|저녁|밤|PM/i.test(s)) ampm = 12;
+  else if (/오전|새벽|아침|AM/i.test(s)) ampm = -1;
+  s = s.replace(/오전|오후|새벽|아침|저녁|밤|낮|AM|PM/gi, ' ');
+  const fixH = (h) => (ampm === 12 && h < 12 ? h + 12 : ampm === -1 && h === 12 ? 0 : h);
+  const T = '(\\d{1,2})\\s*(?::|시)\\s*(\\d{1,2})?\\s*분?';
+  let m = s.match(new RegExp(`(\\d{1,4})\\s*[-./년]\\s*(\\d{1,2})\\s*[-./월]\\s*(\\d{1,2})\\s*일?[^\\d]+${T}`));
+  let y, mo, d, h, mi;
+  if (m) [, y, mo, d, h, mi] = m.map((x) => (x == null ? x : Number(x)));
+  else if ((m = s.match(new RegExp(`(\\d{1,2})\\s*[./월]\\s*(\\d{1,2})\\s*일?[^\\d]+${T}`)))) {
+    [, mo, d, h, mi] = m.map((x) => (x == null ? x : Number(x)));
+    y = prev != null ? parts(prev).y : new Date().getFullYear();
+  } else if ((m = s.match(new RegExp(`^\\D*${T}`)))) {
+    if (prev == null) return null;
+    [, h, mi] = m.map((x) => (x == null ? x : Number(x)));
+    const p = parts(prev);
+    let t = mkMin(p.y, p.mo, p.d, fixH(h), mi || 0);
+    if (t != null && t < prev - 30) t += 1440;
+    return h > 24 || (mi || 0) > 59 ? null : t;
+  } else return null;
+  mi = mi || 0;
+  if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h >= 0 && h <= 24 && mi >= 0 && mi <= 59)) return null;
+  return mkMin(y, mo, d, fixH(h), mi);
+}
+const PERIODS = [['자정', 0], ['심야', 1], ['새벽', 4], ['이른 아침', 7], ['아침', 8], ['오전', 10], ['정오', 12], ['점심', 12], ['낮', 13], ['오후', 15], ['해 질', 18], ['저녁', 19], ['밤', 22], ['늦은 밤', 23]];
+export function parseStoryTimeEx(text, prev = null) {
+  const exact = parseStoryTime(text, prev);
+  if (exact != null) return exact;
+  const s = str(text, 200);
+  let hit = null;
+  for (const [w, h] of PERIODS) if (s.includes(w) && (!hit || w.length > hit[0].length)) hit = [w, h];
+  const m = s.match(/(\d{1,4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})/);
+  if (m) { const [, y, mo, d] = m.map(Number); if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return mkMin(y, mo, d, hit ? hit[1] : 12, 0); }
+  return null;
+}
+
+// ══════════ 본편 읽기: 스토리그룹 상태 블록 · 캐릭터 목록 ══════════
+export const SG_RE = /<state_update>([\s\S]*?)(?:<\/state_update>|$)/gi;
+// 본편 메시지들 → 마지막 시각·장소·관계 줄
+export function storyNow(msgs) {
+  let time = null, place = '', rel = '';
+  for (const m of msgs || []) {
+    if (m?.role !== 'assistant' || typeof m.content !== 'string' || !/<state_update>/i.test(m.content)) continue;
+    for (const b of m.content.matchAll(SG_RE)) {
+      for (const raw of b[1].split(/\r?\n/)) {
+        const r = raw.trim().replace(/^[-*]\s+/, '').replace(/\*\*/g, '');
+        let x;
+        if ((x = r.match(/^시간\s*[:：]\s*(.+)$/))) { const t = parseStoryTimeEx(x[1], time); if (t != null) time = t; }
+        else if ((x = r.match(/^장소\s*[:：]\s*(.+)$/))) place = x[1].trim();
+        else if ((x = r.match(/^관계\s*[:：]\s*(.+)$/))) rel = x[1].trim();
+      }
+    }
+  }
+  return { time, place, rel };
+}
+// 관계 줄에서 그 사람 부분만
+export function relOf(rel, names) {
+  const segs = String(rel || '').split(/[;；\/|]/).map((s) => s.trim()).filter(Boolean);
+  const hit = segs.filter((s) => names.some((n) => n && s.includes(n)));
+  return cut(hit.join(' / '), 160);
+}
+export function storyCastOf(chat) {
+  const sg = chat?.metadata?.story_group;
+  if (!sg || typeof sg !== 'object' || sg.on === false || !Array.isArray(sg.cast)) return [];
+  const out = [];
+  for (const m of sg.cast) {
+    const id = str(m?.id, 80);
+    const name = str(m?.name, 40).trim();
+    if (!id || !name || out.some((x) => x.id === id)) continue;
+    out.push({ id, name });
+  }
+  return out.slice(0, 40);
+}
+
+// ══════════ 윷놀이 엔진 ══════════
+// 판: 바깥 20칸 o0~o19(o0 = 참먹이, 오른쪽 아래), 가운데 방 c, 지름길 a1·a2(모 → 방), a3·a4(방 → 왼쪽 아래), b1·b2(뒷모 → 방), b3·b4(방 → 참먹이).
+// 규칙: 참먹이에 닿거나 지나가면 남(완주). 모(o5)·뒷모(o10)에서 출발하면 지름길, 방에서 출발하면 참먹이 쪽 지름길.
+// 윷·모·잡기 = 한 번 더. 같은 자리 내 말은 업혀서 같이 감. 빽도는 한 칸 뒤로(판에 말이 없으면 버림).
+export const YUT = [
+  { n: '빽도', v: -1 }, { n: '도', v: 1 }, { n: '개', v: 2 }, { n: '걸', v: 3 }, { n: '윷', v: 4 }, { n: '모', v: 5 },
+];
+const OUT = Array.from({ length: 20 }, (_, i) => `o${i}`);
+const tailFrom = (k) => [...OUT.slice(k), 'END'];
+export function forward(node) {
+  if (node === 'home') return [...OUT.slice(1), 'END'];
+  if (node === 'o0') return ['END'];
+  if (node === 'o5') return ['a1', 'a2', 'c', 'a3', 'a4', ...tailFrom(15)];
+  if (node === 'o10') return ['b1', 'b2', 'c', 'b3', 'b4', 'END'];
+  if (node === 'a1') return ['a2', 'c', 'a3', 'a4', ...tailFrom(15)];
+  if (node === 'a2') return ['c', 'a3', 'a4', ...tailFrom(15)];
+  if (node === 'c') return ['b3', 'b4', 'END'];
+  if (node === 'a3') return ['a4', ...tailFrom(15)];
+  if (node === 'a4') return tailFrom(15);
+  if (node === 'b1') return ['b2', 'c', 'b3', 'b4', 'END'];
+  if (node === 'b2') return ['c', 'b3', 'b4', 'END'];
+  if (node === 'b3') return ['b4', 'END'];
+  if (node === 'b4') return ['END'];
+  const m = /^o(\d+)$/.exec(node);
+  if (m) return tailFrom(Number(m[1]) + 1);
+  return [];
+}
+const BACK = { o0: 'o19', a1: 'o5', a2: 'a1', c: 'a2', a3: 'c', a4: 'a3', b1: 'o10', b2: 'b1', b3: 'c', b4: 'b3' };
+export function backward(node) {
+  if (BACK[node]) return BACK[node];
+  const m = /^o(\d+)$/.exec(node);
+  return m ? `o${Number(m[1]) - 1}` : null;
+}
+export function moveTo(node, v) {
+  if (v < 0) return node === 'home' || node === 'done' ? null : backward(node);
+  const path = forward(node);
+  if (!path.length) return null;
+  return v >= path.length ? 'END' : path[v - 1];
+}
+export const toGo = (node) => (node === 'home' ? 21 : node === 'done' ? 0 : forward(node).length);
+export const YUT_POS = (() => {
+  const p = {};
+  const side = [26, 42, 58, 74];
+  p.o0 = [90, 90];
+  [74, 58, 42, 26].forEach((y, i) => { p[`o${i + 1}`] = [90, y]; });
+  p.o5 = [90, 10];
+  [74, 58, 42, 26].forEach((x, i) => { p[`o${i + 6}`] = [x, 10]; });
+  p.o10 = [10, 10];
+  side.forEach((y, i) => { p[`o${i + 11}`] = [10, y]; });
+  p.o15 = [10, 90];
+  side.forEach((x, i) => { p[`o${i + 16}`] = [x, 90]; });
+  p.c = [50, 50];
+  p.a1 = [76.7, 23.3]; p.a2 = [63.3, 36.7]; p.a3 = [36.7, 63.3]; p.a4 = [23.3, 76.7];
+  p.b1 = [23.3, 23.3]; p.b2 = [36.7, 36.7]; p.b3 = [63.3, 63.3]; p.b4 = [76.7, 76.7];
+  return p;
+})();
+export const nodeName = (n) => ({ o0: '참먹이', o5: '모(오른쪽 위)', o10: '뒷모(왼쪽 위)', o15: '찌모(왼쪽 아래)', c: '방(가운데)', home: '대기', done: '났음' }[n] || (n?.[0] === 'o' ? `바깥 ${n.slice(1)}번째 칸` : n?.[0] === 'a' ? `모 지름길 ${n.slice(1)}` : n?.[0] === 'b' ? `뒷모 지름길 ${n.slice(1)}` : String(n)));
+
+// 윷가락 네 개: 배(평평한 면)가 나올 확률 0.6, 한 가락에 빽도 표시
+export function throwSticks(rand = Math.random) {
+  const flats = [0, 1, 2, 3].map(() => rand() < 0.6);
+  const k = flats.filter(Boolean).length;
+  if (k === 1 && flats[0]) return YUT[0];
+  return k === 0 ? YUT[5] : YUT[k];
+}
+
+export function newYut(seats, pieces = 4) {
+  const n = clampInt(pieces, 1, 4, 4);
+  return { kind: 'yut', pieces: n, players: seats.map((s) => ({ seat: s.id, pos: Array(n).fill('home') })), turn: 0, phase: 'throw', results: [], winner: null, round: 1, turns: 0, last: null };
+}
+const groups = (pl) => {
+  const g = new Map();
+  pl.pos.forEach((p, i) => { if (p !== 'home' && p !== 'done') { if (!g.has(p)) g.set(p, []); g.get(p).push(i); } });
+  return g;
+};
+// 지금 할 수 있는 이동들
+export function yutOptions(st) {
+  if (!st || st.phase !== 'move' || st.winner != null) return [];
+  const pl = st.players[st.turn];
+  const out = [];
+  const seenR = new Set();
+  st.results.forEach((r, ri) => {
+    if (seenR.has(r.n)) return;
+    seenR.add(r.n);
+    const froms = [...groups(pl).keys()];
+    if (r.v > 0 && pl.pos.includes('home')) froms.push('home');
+    for (const from of froms) {
+      const to = moveTo(from, r.v);
+      if (!to) continue;
+      const count = from === 'home' ? 1 : groups(pl).get(from).length;
+      const cap = [];
+      if (to !== 'END') st.players.forEach((o, oi) => { if (oi !== st.turn && o.pos.includes(to)) cap.push(oi); });
+      const stack = to !== 'END' && pl.pos.includes(to) && from !== to;
+      out.push({ id: `${ri}:${from}`, ri, r: r.n, from, to, count, capture: cap, finish: to === 'END', stack });
+    }
+  });
+  return out;
+}
+export function optionLabel(o, names = []) {
+  const who = o.from === 'home' ? '새 말' : `${nodeName(o.from)}의 말${o.count > 1 ? ` ${o.count}개(업힘)` : ''}`;
+  const where = o.finish ? '→ 남!' : `→ ${nodeName(o.to)}`;
+  const extra = [o.capture.length ? `잡음: ${o.capture.map((i) => names[i] || `상대${i + 1}`).join('·')}` : '', o.stack ? '업기' : ''].filter(Boolean).join(', ');
+  return `[${o.r}] ${who} ${where}${extra ? ` (${extra})` : ''}`;
+}
+export function applyThrow(st, r) {
+  const ev = { type: 'throw', seat: st.players[st.turn].seat, r: r.n };
+  st.results.push(r);
+  st.last = ev;
+  if (r.v >= 4) { st.phase = 'throw'; ev.again = true; return [ev]; }
+  st.phase = 'move';
+  return [ev, ...settle(st)];
+}
+// 쓸 수 없는 결과는 버리고, 할 게 없으면 차례 넘김
+function settle(st) {
+  const evs = [];
+  if (st.phase !== 'move') return evs;
+  if (yutOptions(st).length) return evs;
+  if (st.results.length) evs.push({ type: 'wasted', seat: st.players[st.turn].seat, r: st.results.map((x) => x.n).join(',') });
+  st.results = [];
+  evs.push(...endTurn(st));
+  return evs;
+}
+function endTurn(st) {
+  st.results = [];
+  st.turns += 1;
+  st.turn = (st.turn + 1) % st.players.length;
+  if (st.turn === 0) st.round += 1;
+  st.phase = 'throw';
+  return [{ type: 'turn', seat: st.players[st.turn].seat }];
+}
+export function applyMove(st, optId) {
+  const o = yutOptions(st).find((x) => x.id === optId);
+  if (!o) return null;
+  const pl = st.players[st.turn];
+  const idx = o.from === 'home' ? [pl.pos.indexOf('home')] : groups(pl).get(o.from);
+  for (const i of idx) pl.pos[i] = o.to === 'END' ? 'done' : o.to;
+  st.results.splice(o.ri, 1);
+  const evs = [{ type: 'move', seat: pl.seat, r: o.r, from: o.from, to: o.to, count: idx.length, stack: o.stack }];
+  for (const oi of o.capture) {
+    const op = st.players[oi];
+    const k = op.pos.filter((p) => p === o.to).length;
+    op.pos = op.pos.map((p) => (p === o.to ? 'home' : p));
+    evs.push({ type: 'capture', seat: pl.seat, victim: op.seat, count: k, at: o.to });
+  }
+  st.last = evs[evs.length - 1];
+  if (pl.pos.every((p) => p === 'done')) {
+    st.winner = st.turn; st.phase = 'over'; st.results = [];
+    evs.push({ type: 'win', seat: pl.seat });
+    return evs;
+  }
+  if (o.capture.length) { st.phase = 'throw'; evs.push({ type: 'bonus', seat: pl.seat }); return evs; }
+  if (!st.results.length) { evs.push(...endTurn(st)); return evs; }
+  evs.push(...settle(st));
+  return evs;
+}
+// 엔진이 대신 고를 때(모델이 못 골랐거나 뻔할 때): 잡기·나기·업기·앞선 정도
+export function yutAuto(st) {
+  const opts = yutOptions(st);
+  if (!opts.length) return null;
+  const score = (o) => (o.finish ? 100 * o.count : 0) + 80 * o.capture.length + (o.stack ? 15 : 0) + (['o5', 'o10', 'c'].includes(o.to) ? 12 : 0) + (o.from === 'home' ? 4 : 0) + (toGo(o.from) - (o.finish ? 0 : toGo(o.to)));
+  return opts.slice().sort((a, b) => score(b) - score(a))[0];
+}
+// 고를 게 사실상 하나인가(결과가 같은 곳으로 가는 선택만 남음)
+export const yutObvious = (st) => {
+  const o = yutOptions(st);
+  return o.length <= 1 || new Set(o.map((x) => `${x.to}|${x.capture.join()}|${x.count}`)).size <= 1;
+};
+export function yutBoardText(st, names) {
+  const lines = st.players.map((p, i) => {
+    const home = p.pos.filter((x) => x === 'home').length;
+    const done = p.pos.filter((x) => x === 'done').length;
+    const on = [...groups(p).entries()].map(([n, ix]) => `${nodeName(n)}${ix.length > 1 ? `×${ix.length}` : ''}(남은 ${toGo(n)}칸)`);
+    return `- ${names[i]}${i === st.turn ? ' ← 지금 차례' : ''}: 대기 ${home} · 남 ${done}${on.length ? ` · 판 위 ${on.join(', ')}` : ''}`;
+  });
+  return [`윷놀이 ${st.round}바퀴째, 말 ${st.pieces}개씩. 남은 던짐 결과: ${st.results.map((r) => r.n).join(', ') || '없음'}`, ...lines].join('\n');
+}
+export function yutEventText(ev, nameOf) {
+  const n = (s) => nameOf(s);
+  switch (ev.type) {
+    case 'throw': return `${n(ev.seat)} 던짐 → ${ev.r}${ev.again ? ' (한 번 더)' : ''}`;
+    case 'move': return `${n(ev.seat)} ${ev.r}: ${ev.from === 'home' ? '새 말' : nodeName(ev.from)}${ev.count > 1 ? ` ${ev.count}개` : ''} → ${ev.to === 'END' ? '남!' : nodeName(ev.to)}${ev.stack ? ' (업음)' : ''}`;
+    case 'capture': return `${n(ev.seat)}이(가) ${n(ev.victim)}의 말 ${ev.count}개를 잡음! (한 번 더)`;
+    case 'wasted': return `${n(ev.seat)} — ${ev.r}은(는) 쓸 곳이 없어 넘어감`;
+    case 'turn': return '';
+    case 'bonus': return '';
+    case 'win': return `🏆 ${n(ev.seat)} 승리!`;
+    default: return '';
+  }
+}
+
+// ══════════ 트래커 (모든 게임 공통) ══════════
+export const TRACKER_SCOPES = ['all', 'seat', 'hidden'];
+export function cleanTracker(t = {}) {
+  const scope = TRACKER_SCOPES.includes(t.scope) ? t.scope : 'all';
+  return { id: str(t.id, 40) || rid('t'), name: str(t.name, 40).trim() || '트래커', scope, seat: scope === 'seat' ? str(t.seat, 40) : '', value: str(t.value, 4000) };
+}
+// 로어북 항목 ↔ 트래커 묶음. 형식: "## 이름 [범위]" 다음 줄부터 값. 제목이 없으면 항목 전체가 한 트래커.
+export function trackersFromText(text, fallbackName = '트래커') {
+  const out = [];
+  let cur = null;
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const h = raw.match(/^##\s+(.+?)(?:\s*\[(모두|자리:([^\]]+)|숨김)\])?\s*$/);
+    if (h) {
+      if (cur) out.push(cur);
+      cur = { name: h[1].trim(), scope: h[2] === '숨김' ? 'hidden' : h[3] ? 'seat' : 'all', seat: h[3] ? h[3].trim() : '', value: '' };
+      continue;
+    }
+    if (!cur) cur = { name: fallbackName, scope: 'all', seat: '', value: '' };
+    cur.value += (cur.value ? '\n' : '') + raw;
+  }
+  if (cur) out.push(cur);
+  return out.map((t) => cleanTracker({ ...t, value: t.value.trim() })).filter((t) => t.value || t.name);
+}
+export function trackersToText(list, seatName = (s) => s) {
+  return list.map((t) => `## ${t.name} [${t.scope === 'hidden' ? '숨김' : t.scope === 'seat' ? `자리:${seatName(t.seat)}` : '모두'}]\n${t.value}`).join('\n\n');
+}
+export const visibleTrackers = (list, seatId, gm = false) => (list || []).filter((t) => t.scope === 'all' || (t.scope === 'seat' && t.seat === seatId) || (t.scope === 'hidden' && gm));
+
+// ══════════ 방 ══════════
+export const GAMES = {
+  yut: { name: '윷놀이', kind: 'A', ready: true, min: 2, max: 4 },
+  estate: { name: '땅따먹기(부동산·행운 주사위)', kind: 'A', ready: false },
+  party: { name: '파티 게임(사회자 AI)', kind: 'B', ready: false },
+  trpg: { name: 'TRPG(GM 캐릭터)', kind: 'C', ready: false },
+};
+export const MEMORY_MODES = ['summary', 'line', 'off'];
+export function cleanSeat(s = {}, i = 0) {
+  return { id: str(s.id, 40) || `s${i}`, name: str(s.name, 40).trim() || `자리${i + 1}`, characterId: str(s.characterId, 80), me: !!s.me, color: str(s.color, 20) || SEAT_COLORS[i % SEAT_COLORS.length] };
+}
+export function cleanMemory(m = {}) {
+  const arr = (x, n, len) => (Array.isArray(x) ? x : []).map((v) => str(typeof v === 'string' ? v : v?.text ?? '', len).trim()).filter(Boolean).slice(0, n);
+  return {
+    line: str(m.line, 200).trim(),
+    result: str(m.result, 300).trim(),
+    scenes: arr(m.scenes, 4, 240),
+    feelings: (Array.isArray(m.feelings) ? m.feelings : []).map((f) => ({ name: str(f?.name, 40).trim(), text: str(f?.text, 200).trim() })).filter((f) => f.name && f.text).slice(0, 8),
+    hooks: arr(m.hooks, 4, 200),
+  };
+}
+export const LOG_MAX = 800;
+export function logPush(room, entry) {
+  room.log.push({ id: rid('l'), ts: Date.now(), kind: 'sys', seat: '', text: '', ...entry, text: str(entry.text, 1200) });
+  if (room.log.length > LOG_MAX) {
+    const drop = room.log.length - LOG_MAX;
+    room.log.splice(0, drop);
+    room.flowedUpto = Math.max(0, room.flowedUpto - drop);
+  }
+}
+export const seatName = (room, id) => room.seats.find((s) => s.id === id)?.name || id;
+export const logLine = (room, l) => (l.kind === 'say' || l.kind === 'chat' ? `${seatName(room, l.seat)}: "${l.text}"` : l.text);
+
+// ══════════ 본편에 넣을 글 ══════════
+// rooms: 색인(index.json)의 항목들. 출처가 이 채팅인 방만 넘어온다.
+export function buildInjection(rooms, { storyTime = null, limit = 8 } = {}) {
+  const open = rooms.filter((r) => r.status === 'open');
+  const closed = rooms.filter((r) => r.status === 'closed' && r.memoryMode !== 'off').sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0)).slice(0, limit);
+  if (!open.length && !closed.length) return '';
+  const lines = ['<together>', '[투게더 — 본편 밖 놀이 자리에서 실제로 함께 있었던 일. 함께 앉았던 인물은 이 일을 기억한다. 언급은 자연스러울 때만.]'];
+  for (const r of open) lines.push(`진행 중: ${r.title} — ${r.seatNames.join('·')}${r.status_line ? ` (${r.status_line})` : ''}`);
+  if (closed.length) lines.push('지난 놀이:');
+  for (const r of closed) {
+    const when = r.story?.startAt != null ? `${fmtLabel(r.story.startAt)}${r.story.endAt != null ? `~${fmtHM(r.story.endAt)}` : ''}` : '';
+    const m = r.memory || {};
+    if (r.memoryMode === 'line' || !(m.result || m.scenes?.length || m.feelings?.length)) { lines.push(`- ${when ? `(${when}) ` : ''}${m.line || r.title}`); continue; }
+    lines.push(`- ${when ? `(${when}) ` : ''}${r.title} — ${r.seatNames.join('·')}`);
+    if (m.result) lines.push(`  결과: ${m.result}`);
+    for (const s of m.scenes || []) lines.push(`  장면: ${s}`);
+    for (const f of m.feelings || []) lines.push(`  ${f.name}: ${f.text}`);
+    for (const h of m.hooks || []) lines.push(`  남은 말거리: ${h}`);
+  }
+  const lastEnd = closed.map((r) => r.story?.endAt).filter((x) => x != null).sort((a, b) => b - a)[0];
+  if (lastEnd != null && (storyTime == null || storyTime < lastEnd)) lines.push(`시간: 마지막 놀이가 ${fmtLabel(lastEnd)}에 끝났다. 본편은 그 뒤에서 이어진다(시간 줄을 그에 맞게).`);
+  lines.push('</together>');
+  return lines.join('\n');
+}
+
+// ══════════ 모델 메시지 ══════════
+export const PROMPTS = {
+  seat: `You are {{name}}, sitting at a casual game table with people you know, playing {{game}}. This happens outside the main story but it is real: you are the same person (personality, speech style, relationships, what you know).
+Play the way this person would — competitive, careless, petty, generous, showing off — not like an optimal engine. React honestly to luck and to the others.
+Reply with ONLY one JSON object:
+{"choice": "<one option id from the list, or empty if no choice is asked>", "say": "<what you say out loud at the table, Korean, natural speech, 0-2 short sentences; empty if you'd stay quiet>", "mood": "<one Korean word>", "aside": "<private thought, Korean, one short sentence>"}
+Never speak for other people, never narrate the dice or invent results.`,
+  flow: `Summarize the older part of a game table log into 3-6 short Korean lines: how the game went, who led, notable moments, the mood and jokes between people. Keep names. Output only the lines, each starting with "- ".`,
+  close: `A game session at a table has ended. From the table summary and log, write the memory that the people at the table will keep. Output ONLY JSON:
+{"line": "<one Korean line: when-ish, who, game, result, one memorable detail>", "result": "<Korean, who won / how it ended>", "scenes": ["<1-3 memorable moments, Korean, one sentence each>"], "feelings": [{"name": "<person>", "text": "<how they feel after the game, toward whom, Korean, one sentence>"}], "hooks": ["<0-2 things that may come up later: rematch promise, a bet, a teasing point>"]}
+Base everything on the log. Do not invent events.`,
+};
+const fill = (t, vars) => t.replace(/\{\{(\w+)\}\}/g, (_, k) => (vars[k] ?? ''));
+export function buildSeatMessages({ room, seat, card = '', rel = '', past = [], board = '', task, recent = 24, trackers = [] }) {
+  const sys = fill(PROMPTS.seat, { name: seat.name, game: GAMES[room.game]?.name || room.game });
+  const others = room.seats.filter((s) => s.id !== seat.id).map((s) => s.name).join(', ');
+  const log = room.log.slice(-recent).map((l) => logLine(room, l)).filter(Boolean);
+  const u = [
+    `[너] ${seat.name}${card ? `\n${card}` : ''}`,
+    `[같이 앉은 사람] ${others}${rel ? `\n관계: ${rel}` : ''}`,
+    room.story?.place ? `[장소] ${room.story.place}${room.story.startAt != null ? ` · 시작 ${fmtLabel(room.story.startAt)}` : ''}` : '',
+    past.length ? `[지난 놀이 기억]\n${past.map((p) => `- ${p}`).join('\n')}` : '',
+    room.flow.length ? `[앞부분 흐름]\n${room.flow.join('\n')}` : '',
+    log.length ? `[최근 기록]\n${log.join('\n')}` : '',
+    trackers.length ? `[트래커]\n${trackers.map((t) => `${t.name}: ${t.value}`).join('\n')}` : '',
+    board ? `[판]\n${board}` : '',
+    `[지금 할 일]\n${task}`,
+  ].filter(Boolean).join('\n\n');
+  return [{ role: 'system', content: sys }, { role: 'user', content: u }];
+}
+export function buildFlowMessages(room, lines) {
+  return [{ role: 'system', content: PROMPTS.flow }, { role: 'user', content: `${GAMES[room.game]?.name || room.game} — ${room.seats.map((s) => s.name).join(', ')}\n${room.flow.length ? `이미 정리된 흐름:\n${room.flow.join('\n')}\n\n` : ''}정리할 기록:\n${lines.join('\n')}` }];
+}
+export function buildCloseMessages(room, resultText) {
+  const log = room.log.slice(room.flowedUpto).map((l) => logLine(room, l)).filter(Boolean).slice(-80);
+  return [{ role: 'system', content: PROMPTS.close }, { role: 'user', content: `${GAMES[room.game]?.name || room.game} — ${room.seats.map((s) => s.name).join(', ')}${room.story?.place ? ` @${room.story.place}` : ''}\n결과(엔진): ${resultText}\n${room.flow.length ? `흐름:\n${room.flow.join('\n')}\n` : ''}마지막 기록:\n${log.join('\n')}` }];
+}
+// 느슨한 JSON 읽기: 코드 울타리·앞뒤 글이 있어도, 깨졌으면 칸별로 긁어 온다
+export function parseLoose(text) {
+  const t = String(text || '').replace(/```(?:json)?/gi, '').trim();
+  const a = t.indexOf('{'), b = t.lastIndexOf('}');
+  if (a >= 0 && b > a) { try { const o = JSON.parse(t.slice(a, b + 1)); if (o && typeof o === 'object') return o; } catch {} }
+  const out = {};
+  for (const k of ['choice', 'say', 'mood', 'aside', 'line', 'result']) {
+    const m = t.match(new RegExp(`"${k}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`));
+    if (m) { try { out[k] = JSON.parse(`"${m[1]}"`); } catch { out[k] = m[1]; } }
+  }
+  if (!Object.keys(out).length && t && !t.startsWith('{')) out.say = cut(t, 120);
+  return out;
+}
+export const cleanSay = (s) => cut(String(s || '').replace(/^["“”']+|["“”']+$/g, ''), 160);

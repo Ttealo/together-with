@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>투게더 미리보기</title>
+<!-- 실제 Lumiverse 없이 화면만 보는 용도. 이 폴더에서 python -m http.server 5179 → http://localhost:5179/test/preview.html -->
+<body style="margin:0;height:100vh;background:#3a3f4b;font-family:system-ui">
+<script type="module">
+const files = new Map();
+const chats = { chat1: { id: 'chat1', character_id: 'tae', name: '태오의 밤', metadata: { story_group: { on: true, cast: [{ id: 'ha', name: '하윤' }] } } } };
+const messages = { chat1: [{ id: 'a1', role: 'assistant', content: '<state_update>\n시간: 2026-03-14 21:00\n장소: 태오의 자취방\n관계: 태오 → 신우: 오랜 친구\n</state_update>' }] };
+const lines = ['간다!', '아 모 나와라 제발', '흠, 이쪽이 낫겠지', '잡았다 ㅋㅋ', '봐준다 이번만'];
+let toFront = null, backMsg = null, n = 0;
+const llm = async (req) => {
+  await new Promise((r) => setTimeout(r, 500));
+  const sys = req.messages[0].content, u = req.messages[1]?.content || '';
+  if (sys.startsWith('A game session')) return '{"line":"태오·하윤과 자취방에서 윷놀이 — 태오 역전승","result":"태오 승","scenes":["하윤이 모를 던지고 소리 지름"],"feelings":[{"name":"하윤","text":"태오에게 조금 분함"}],"hooks":["다음 주 재대결"]}';
+  if (sys.startsWith('Summarize')) return '- 초반은 하윤이 앞섬';
+  const ids = [...u.matchAll(/^(\d+:\S+) = /gm)].map((m) => m[1]);
+  return JSON.stringify({ choice: ids[0] || '', say: lines[n++ % lines.length], mood: '신남' });
+};
+const api = {
+  log: console, userStorage: {
+    exists: async (p, u) => files.has(`${u}|${p}`),
+    getJson: async (p, o) => structuredClone(files.get(`${o.userId}|${p}`) ?? o.fallback),
+    setJson: async (p, v, o) => { files.set(`${o.userId}|${p}`, structuredClone(v)); },
+    delete: async (p, u) => { files.delete(`${u}|${p}`); },
+  },
+  chats: { get: async (id) => chats[id] || null },
+  chat: { getMessages: async (id) => structuredClone(messages[id] || []) },
+  characters: { get: async (id) => ({ tae: { id: 'tae', name: '태오', description: 'GM' }, ha: { id: 'ha', name: '하윤' } })[id] || null },
+  personas: { get: async () => null, getActive: async () => ({ id: 'p1', name: '신우' }) },
+  connections: { list: async () => [{ id: 'c1', name: '[SNS·휴대폰·구독] DeepSeek V4.1 Flash' }] },
+  world_books: { list: async () => ({ data: [{ id: 'b1', name: '시트 책' }] }), entries: { list: async () => ({ data: [{ id: 'e1', comment: '소지금 틀', content: '## 소지금 [모두]\n신우: 300' }] }), get: async () => ({ id: 'e1', comment: '소지금 틀', content: '## 소지금 [모두]\n신우: 300\n태오: 200' }), create: async () => ({ id: 'e9' }), update: async () => ({}) } },
+  generate: { quiet: async (r) => ({ content: await llm(r) }), raw: async (r) => ({ content: await llm(r) }) },
+  registerInterceptor: () => () => {},
+  onFrontendMessage: (h) => { backMsg = h; return () => {}; },
+  sendToFrontend: (m) => setTimeout(() => toFront?.(m), 0), on: () => () => {},
+};
+const { start } = await import('../src/backend.js');
+start(api, { delay: 300 });
+let action = null;
+const ctx = {
+  onBackendMessage: (h) => { toFront = h; return () => {}; },
+  sendToBackend: (p) => backMsg(p, 'user1'),
+  getActiveChat: () => ({ chatId: 'chat1' }),
+  events: { on: () => () => {} },
+  ui: {
+    createFloatWidget: (o) => { const r = document.createElement('div'); r.style.cssText = 'position:fixed;left:10px;top:10px'; document.body.append(r); let v = false; return { root: r, setVisible: (x) => { v = x; r.style.display = x ? '' : 'none'; }, isVisible: () => v, destroy() {} }; },
+    registerDrawerTab: () => { const r = document.createElement('div'); r.style.cssText = 'position:fixed;right:0;top:0;width:300px;height:100vh;overflow:auto'; r.id = 'drawer'; document.body.append(r); return { root: r, onActivate: () => () => {}, destroy() {} }; },
+    registerInputBarAction: () => ({ onClick: (h) => { action = h; return () => {}; }, destroy() {} }),
+    showConfirm: async () => ({ confirmed: true }),
+  },
+};
+const { setup } = await import('../dist/frontend.js');
+setup(ctx);
+action();
+</script>
