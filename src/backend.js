@@ -1,6 +1,6 @@
 import {
   clampInt, str, rid, cut, SEAT_COLORS, GAMES, MEMORY_MODES, storyNow, relOf, storyCastOf, fmtLabel, fmtHM, fmtSpan,
-  newYut, yutOptions, optionLabel, optionBrief, castCard, isCnModel, cleanPresetPick, usableBlock, presetText, applyThrow, applyMove, yutAuto, yutObvious, yutBoardText, yutEventText, throwSticks, nodeName, actRepeats, nickOf, yutStanding, freshFlow, sayHabits, toGo, YUT_MAP,
+  newYut, yutOptions, optionLabel, optionBrief, castCard, isCnModel, cleanPresetPick, usableBlock, presetText, traceText, applyThrow, applyMove, yutAuto, yutObvious, yutBoardText, yutEventText, throwSticks, nodeName, actRepeats, nickOf, yutStanding, freshFlow, sayHabits, toGo, YUT_MAP,
   cleanTracker, trackersFromText, trackersToText, visibleTrackers, cleanSeat, cleanMemory, logPush, seatName, logLine,
   buildInjection, buildTableMessages, parseBeats, buildFlowMessages, buildCloseMessages, parseLoose,
   YUT_RULES, rulesBlock, rulesFromText, rulesToText, cleanRule, beatFits, numsIn, PROCEED_RE, PURE_PROCEED_RE,
@@ -13,7 +13,7 @@ const SETTINGS = 'settings.json';
 const INDEX = 'rooms/index.json';
 const ID_RE = /^[A-Za-z0-9_-]{4,80}$/;
 const roomPath = (id) => `rooms/${id}.json`;
-const DEFAULTS = { connectionId: '', summaryConnectionId: '', temperature: 0.9, maxTokens: 900, talk: 'normal', autoRun: 'step', pace: 'normal', flowAt: 60, recent: 24, minutesPerTurn: 1, pastLimit: 3, cardBudget: 6000, koGuide: 'auto', presetPicks: [] };
+const DEFAULTS = { connectionId: '', summaryConnectionId: '', temperature: 0.9, maxTokens: 900, talk: 'normal', autoRun: 'step', pace: 'normal', flowAt: 60, recent: 24, minutesPerTurn: 1, pastLimit: 3, cardBudget: 6000, koGuide: 'auto', presetPicks: [], trace: true };
 export const cleanSettings = (s = {}) => ({
   connectionId: str(s.connectionId, 80),
   summaryConnectionId: str(s.summaryConnectionId, 80),
@@ -28,6 +28,7 @@ export const cleanSettings = (s = {}) => ({
   pastLimit: clampInt(s.pastLimit, 0, 8, DEFAULTS.pastLimit),
   cardBudget: clampInt(s.cardBudget, 1500, 12000, DEFAULTS.cardBudget), // 자리마다 카드 분량(글자). 넘으면 말투·예시·지침은 두고 카드 나머지만 줄임
   koGuide: ['auto', 'on', 'off'].includes(s.koGuide) ? s.koGuide : DEFAULTS.koGuide, // 한국어 자연화 지침: 자동 = 중국 쪽 모델일 때
+  trace: s.trace !== false && s.trace !== 'off', // 방을 닫으면 출처 채팅에 흔적(AI에게서 숨김)
   presetPicks: (Array.isArray(s.presetPicks) ? s.presetPicks : []).map(cleanPresetPick).filter((p) => p.presetId && p.blockId && (p.talk || p.memory)).slice(0, 40), // 본편 프리셋에서 고른 블록
 });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -47,6 +48,8 @@ export function cleanRoom(r = {}) {
     rules: (Array.isArray(r.rules) ? r.rules : []).map(cleanRule).filter((x) => x.text).slice(0, 30),
     story: { startAt: Number.isFinite(r.story?.startAt) ? r.story.startAt : null, endAt: Number.isFinite(r.story?.endAt) ? r.story.endAt : null, place: str(r.story?.place, 120), minutes: clampInt(r.story?.minutes, 0, 10000, 0) },
     memoryMode: MEMORY_MODES.includes(r.memoryMode) ? r.memoryMode : 'summary', memory: cleanMemory(r.memory || {}),
+    traceMsgId: str(r.traceMsgId, 80), // 출처 채팅에 남긴 흔적 메시지
+
   };
 }
 const indexEntry = (room) => ({
@@ -104,6 +107,20 @@ export function start(api, opts = {}) {
     await writeJson(INDEX, idx.slice(0, 300), user);
   };
   const push = (user, roomId) => { try { api.sendToFrontend({ type: 'changed', roomId }, user); } catch {} };
+
+  // ── 본편 채팅에 흔적 남기기(0.10): 방을 닫으면 출처 채팅에 「게임 · 승자 · 기억 주입 · 시간」 한 덩어리.
+  // AI에게서 숨김(setMessageHidden) — 기억은 인터셉터의 <together>로만 들어간다. 실패해도 마무리는 그대로.
+  const winnerOf = (room) => (room.game === 'yut' && room.state?.winner != null ? seatName(room, room.state.players[room.state.winner].seat) : '');
+  const leaveTrace = async (room, user) => {
+    try {
+      if (!validChat(room.originChatId) || !(await api.chats.get(room.originChatId, user))) return;
+      const r = await api.chat.appendMessage(room.originChatId, { role: 'system', content: traceText(room, winnerOf(room)), metadata: { together: { roomId: room.id, kind: 'trace' } } });
+      if (!r?.id) return;
+      try { await api.chat.setMessageHidden(room.originChatId, r.id, true); } catch (e) { log('warn', `흔적 숨기기 실패 — ${e?.message || e}`); }
+      await withRoom(room.id, user, async (x) => { x.traceMsgId = r.id; await saveRoom(x, user); return x; });
+      room.traceMsgId = r.id;
+    } catch (e) { log('warn', `채팅에 흔적 남기기 실패 — ${e?.message || e}`); }
+  };
 
   // ── 본편 읽기 ──
   const validChat = (id) => typeof id === 'string' && ID_RE.test(id);
@@ -600,6 +617,7 @@ ${named.length ? `${named.map((s) => s.name).join(', ')}은(는) 불렸으니 �
         await saveRoom(room, user);
         return room;
       });
+      if (room.status === 'closed' && !room.traceMsgId && settings.trace) await leaveTrace(room, user);
       return { room: publicRoom(room, user) };
     },
     async setMemory({ roomId, mode, memory }, user) {
@@ -609,6 +627,7 @@ ${named.length ? `${named.map((s) => s.name).join(', ')}은(는) 불렸으니 �
         await saveRoom(room, user);
         return room;
       });
+      if (room.traceMsgId && room.originChatId) { try { await api.chat.updateMessage(room.originChatId, room.traceMsgId, { content: traceText(room, winnerOf(room)) }); } catch {} } // 흔적의 「기록」 줄도 맞춤(지워졌으면 그냥 둠)
       return { room: publicRoom(room, user) };
     },
     async deleteRoom({ roomId }, user) {

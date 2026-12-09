@@ -657,6 +657,21 @@ export function buildInjection(rooms, { storyTime = null, limit = 8 } = {}) {
   return lines.join('\n');
 }
 
+// ══════════ 본편 채팅에 남기는 흔적 (0.10) ══════════
+// 방을 닫으면 출처 채팅에 한 덩어리를 남긴다(AI에게서 숨김 — 기억은 <together>로 따로 들어간다).
+export const MEMORY_MODE_LABEL = { summary: '요약으로 주입', line: '한 줄로 주입', off: '주입 안 함(꺼 둠)' };
+const p2r = (n) => String(n).padStart(2, '0');
+export const fmtReal = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${p2r(d.getMonth() + 1)}-${p2r(d.getDate())} ${p2r(d.getHours())}:${p2r(d.getMinutes())}`; };
+export function traceText(room, winner = '') {
+  const game = GAMES[room.game]?.name || room.game;
+  const when = room.story?.endAt != null ? `이야기 ${fmtLabel(room.story.endAt)}` : '';
+  return [
+    `🎲 투게더 · ${game} 끝 — ${winner ? `승자 ${winner}` : '승부 없이 마무리'}`,
+    `함께: ${room.seats.map((s) => s.name).join('·')}${room.story?.minutes ? ` · ${fmtSpan(room.story.minutes)} 놀이` : ''}`,
+    `기록: ${MEMORY_MODE_LABEL[room.memoryMode] || MEMORY_MODE_LABEL.summary}${room.memoryMode === 'off' ? '' : ' 완료'} · ${[when, `실제 ${fmtReal(room.closedAt || Date.now())}`].filter(Boolean).join(' · ')}`,
+  ].join('\n');
+}
+
 // ══════════ 모델 메시지 ══════════
 const PROMPT_TABLE = {
   table: `You play the people sitting at a game table with {{me}} (the user), playing {{game}}. This happens outside the main story but it is real: each person is the same person as in their card (personality, speech style, relationships, what they know).

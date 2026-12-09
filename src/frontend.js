@@ -784,6 +784,7 @@ export function setup(ctx) {
           num('maxTokens', '캐릭터 응답 최대 토큰', 200, 4000),
           num('cardBudget', '자리마다 캐릭터 카드 분량(글자) — 넘으면 말투·예시 대사·카드 지침은 두고 나머지만 줄임', 1500, 12000),
           pick('koGuide', '한국어 자연화 지침(核心规则)', [['auto', '자동 — 캐릭터 AI 연결이 중국 쪽 모델(DeepSeek·Qwen·GLM·Kimi 등)이면 켬'], ['on', '늘 켬'], ['off', '끔']]),
+          el('div', { class: 'tw-f' }, [el('label', { text: '방을 닫으면 본편 채팅에 흔적 남기기(게임·승자·기억 주입·시간 — AI에게는 숨김)' }), el('select', { onchange: (e) => saveSetting({ trace: e.target.value === 'on' }) }, [el('option', { value: 'on', selected: s?.trace !== false, text: '남김' }), el('option', { value: 'off', selected: s?.trace === false, text: '안 남김' })])]),
           presetPanel(s),
         ]) : el('div', { class: 'm', text: '불러오는 중…' }),
         el('div', { class: 'tw-h', text: '본편에 들어가는 글(지금 채팅)' }),

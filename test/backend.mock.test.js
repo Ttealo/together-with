@@ -33,7 +33,12 @@ function fakeHost() {
       delete: async (p, u) => { files.delete(`${u}|${p}`); },
     },
     chats: { get: async (id) => chats[id] || null },
-    chat: { getMessages: async (id) => structuredClone(messages[id] || []) },
+    chat: {
+      getMessages: async (id) => structuredClone(messages[id] || []),
+      appendMessage: async (id, m) => { const x = { id: `m${(messages[id] ||= []).length + 1}`, role: m.role, content: m.content, extra: { spindle_metadata: m.metadata } }; messages[id].push(x); return { id: x.id }; },
+      setMessageHidden: async (id, mid, h) => { messages[id].find((x) => x.id === mid).extra.hidden = h; },
+      updateMessage: async (id, mid, patch) => { Object.assign(messages[id].find((x) => x.id === mid), patch.content != null ? { content: patch.content } : {}); },
+    },
     characters: { get: async (id) => chars[id] || null },
     personas: { get: async () => null, getActive: async () => ({ id: 'p1', name: '신우' }) },
     connections: { list: async () => [] },
@@ -61,7 +66,7 @@ function fakeHost() {
     if (!r?.ok) throw new Error(r?.error || '응답 없음');
     return r;
   };
-  return { api, h, ask, calls, entries, files };
+  return { api, h, ask, calls, entries, files, messages };
 }
 // 「한 사람씩」: AI 차례 하나가 끝나면 멈춘다 → 다음(nudge)
 const waitIdle = async (ask, roomId, counter = {}) => {
@@ -119,6 +124,13 @@ test('방 열기 → 한 판 끝까지 → 마무리 → 본편 주입 → 기�
   const cl = await f.ask('close', { roomId: room.id, minutes: 40 });
   assert.equal(cl.room.status, 'closed');
   assert.equal(cl.room.memory.result, '태오 승');
+  // 본편 채팅에 흔적(AI에게서 숨김): 게임·승자·함께·기억 주입·시간
+  const trace = f.messages.chat1.at(-1);
+  assert.equal(trace.role, 'system');
+  assert.equal(trace.extra.hidden, true);
+  assert.match(trace.content, /^🎲 투게더 · 윷놀이 끝 — 승자 \S+\n함께: 신우·태오·하윤 · 40분 놀이\n기록: 요약으로 주입 완료 · 이야기 3\/14\(토\) 21:40 · 실제 \d{4}-\d\d-\d\d \d\d:\d\d$/);
+  await f.ask('close', { roomId: room.id });
+  assert.equal(f.messages.chat1.filter((m) => m.role === 'system').length, 1, '다시 닫아도 흔적은 하나');
   assert.equal(cl.room.story.endAt - cl.room.story.startAt, 40);
   out = await f.h.intercept([{ role: 'user', content: 'hi' }], { chatId: 'chat1', userId: 'u1' });
   const inj = out.at(-1).content;
@@ -126,6 +138,7 @@ test('방 열기 → 한 판 끝까지 → 마무리 → 본편 주입 → 기�
   assert.ok(inj.includes('시간: 마지막 놀이가'));
   // 한 줄 → 끄기
   await f.ask('setMemory', { roomId: room.id, mode: 'line' });
+  assert.match(f.messages.chat1.at(-1).content, /기록: 한 줄로 주입 완료/, '기억 방식을 바꾸면 흔적도 맞춤');
   out = await f.h.intercept([{ role: 'user', content: 'hi' }], { chatId: 'chat1', userId: 'u1' });
   assert.ok(out.at(-1).content.includes(') 태오·하윤과 윷놀이 — 접전') && !out.at(-1).content.includes('결과:'));
   await f.ask('setMemory', { roomId: room.id, mode: 'off' });
