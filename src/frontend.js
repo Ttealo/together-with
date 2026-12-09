@@ -784,12 +784,46 @@ export function setup(ctx) {
           num('maxTokens', '캐릭터 응답 최대 토큰', 200, 4000),
           num('cardBudget', '자리마다 캐릭터 카드 분량(글자) — 넘으면 말투·예시 대사·카드 지침은 두고 나머지만 줄임', 1500, 12000),
           pick('koGuide', '한국어 자연화 지침(核心规则)', [['auto', '자동 — 캐릭터 AI 연결이 중국 쪽 모델(DeepSeek·Qwen·GLM·Kimi 등)이면 켬'], ['on', '늘 켬'], ['off', '끔']]),
+          presetPanel(s),
         ]) : el('div', { class: 'm', text: '불러오는 중…' }),
         el('div', { class: 'tw-h', text: '본편에 들어가는 글(지금 채팅)' }),
         el('button', { class: 'tw-btn', text: '보기', onclick: async () => { try { S.preview = (await ask('preview', { chatId: S.chatId })).text || '(넣을 것 없음)'; drawer.render(); } catch (e) { fail(e); } } }),
         S.preview ? el('pre', { style: 'white-space:pre-wrap;font-size:12px;background:var(--tw-bg);border:1px solid var(--tw-bd);padding:8px;border-radius:8px', text: S.preview }) : null,
       ]));
     },
+  };
+  // 본편 프리셋 블록 고르기(0.8.1): 프리셋 → 블록마다 「대화」「정리」 체크. 고른 것은 프리셋 내용을 그때그때 읽어 넣는다.
+  const presetPanel = (s) => {
+    const picks = s?.presetPicks || [];
+    const savePicks = (list) => saveSetting({ presetPicks: list.filter((p) => p.talk || p.memory) });
+    const toggle = (pr, b, use, on) => {
+      const list = picks.map((p) => ({ ...p }));
+      let p = list.find((x) => x.presetId === pr.id && x.blockId === b.id);
+      if (!p) { p = { presetId: pr.id, blockId: b.id, name: b.name, presetName: pr.name, talk: false, memory: false }; list.push(p); }
+      p[use] = on;
+      savePicks(list);
+    };
+    const pb = S.presetBlocks;
+    return el('div', { class: 'tw-f' }, [
+      el('label', { text: '본편 프리셋에서 넣을 블록 — 대화 = 테이블 장면, 정리 = 흐름 정리·마무리 기억' }),
+      picks.length ? el('div', { class: 'm', style: 'white-space:pre-line;margin-bottom:6px' }, picks.map((p) => el('div', {}, [
+        `· ${p.presetName} / ${p.name} (${[p.talk ? '대화' : '', p.memory ? '정리' : ''].filter(Boolean).join('·')}) `,
+        el('button', { class: 'tw-btn', style: 'padding:0 6px', text: '빼기', onclick: () => savePicks(picks.filter((x) => x !== p)) }),
+      ]))) : el('div', { class: 'm', text: '고른 블록 없음 — 투게더 전용 지침만 들어가요.' }),
+      !S.presets
+        ? el('button', { class: 'tw-btn', text: '프리셋 목록 불러오기', onclick: async () => { try { S.presets = (await ask('presets')).presets; drawer.render(); } catch (e) { fail(e); } } })
+        : el('select', { onchange: async (e) => { S.presetBlocks = null; if (e.target.value) { try { S.presetBlocks = await ask('presetBlocks', { presetId: e.target.value }); } catch (er) { fail(er); } } drawer.render(); } }, [
+          el('option', { value: '', text: '프리셋 고르기…' }), ...S.presets.map((p) => el('option', { value: p.id, selected: pb?.preset?.id === p.id, text: p.name })),
+        ]),
+      pb ? el('div', { style: 'max-height:320px;overflow:auto;border:1px solid var(--tw-bd);border-radius:8px;padding:6px;margin-top:6px' }, pb.blocks.length ? pb.blocks.map((b) => {
+        const p = picks.find((x) => x.presetId === pb.preset.id && x.blockId === b.id);
+        const box = (use, t) => el('label', { style: 'margin-right:8px;white-space:nowrap' }, [el('input', { type: 'checkbox', checked: !!p?.[use], onchange: (e) => toggle(pb.preset, b, use, e.target.checked) }), ` ${t}`]);
+        return el('div', { style: 'padding:4px 0;border-bottom:1px solid var(--tw-bd)', title: b.preview }, [
+          el('div', {}, [box('talk', '대화'), box('memory', '정리'), el('b', { text: b.name }), el('span', { class: 'm', text: ` · ${b.size}자${b.enabled ? '' : ' · 본편에선 꺼짐'}` })]),
+          el('div', { class: 'm', style: 'font-size:11px;opacity:.75', text: b.preview.slice(0, 120) }),
+        ]);
+      }) : [el('div', { class: 'm', text: '넣을 수 있는 글 블록이 없어요.' })]) : null,
+    ]);
   };
   const saveSetting = async (patch) => { try { const r = await ask('saveSettings', { settings: patch }); if (S.st) S.st.settings = r.settings; drawer.render(); } catch (e) { fail(e); } };
   try { tab.onActivate?.(() => { refresh(); }); } catch {}

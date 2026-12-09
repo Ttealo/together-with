@@ -1,5 +1,5 @@
 {
-  "version": "0.8.0",
+  "version": "0.9.0",
   "name": "투게더",
   "identifier": "together_with",
   "author": "Ttealo",
@@ -12,6 +12,7 @@
     "characters",
     "personas",
     "world_books",
+    "presets",
     "generation",
     "ui_panels",
     "app_manipulation"

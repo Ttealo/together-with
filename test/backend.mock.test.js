@@ -37,6 +37,7 @@ function fakeHost() {
     characters: { get: async (id) => chars[id] || null },
     personas: { get: async () => null, getActive: async () => ({ id: 'p1', name: '신우' }) },
     connections: { list: async () => [] },
+    presets: { list: async () => ({ data: [{ id: 'pr1', name: '본편' }], total: 1 }), get: async (id) => (id === 'pr1' ? { id: 'pr1', name: '본편', prompt_order: [{ id: 'b1', name: '말투', content: '{{char}}는 {{user}}에게 호칭을 지킨다. {{random::a,b}}', enabled: true }, { id: 'b2', name: '기록', content: '', marker: 'chat_history' }, { id: 'b3', name: '요약 규칙', content: '원문 근거만.', enabled: true }] } : null) },
     world_books: {
       list: async () => ({ data: Object.values(books), total: 1 }),
       entries: {
@@ -158,4 +159,25 @@ test('채팅 삭제: 방은 남고 출처만 비움 / 방 지우기', async () =
   assert.equal(st.rooms[0].originChatId, '');
   await f.ask('deleteRoom', { roomId: room.id });
   assert.equal((await f.ask('state', {})).rooms.length, 0);
+});
+
+test('본편 프리셋 블록: 고른 것만 대화·정리에, 한국어 자연화는 켬일 때 정리에도', async () => {
+  const f = fakeHost();
+  start(f.api, { delay: 0 });
+  const bl = await f.ask('presetBlocks', { presetId: 'pr1' });
+  assert.deepEqual(bl.blocks.map((b) => b.id), ['b1', 'b3'], '표시자·빈 블록은 뺌');
+  assert.deepEqual((await f.ask('presets')).presets, [{ id: 'pr1', name: '본편' }]);
+  await f.ask('saveSettings', { settings: { koGuide: 'on', talk: 'normal', presetPicks: [{ presetId: 'pr1', blockId: 'b1', name: '말투', presetName: '본편', talk: true }, { presetId: 'pr1', blockId: 'b3', name: '요약 규칙', presetName: '본편', talk: false, memory: true }, { presetId: 'pr1', blockId: 'zz', talk: false, memory: false }] } });
+  const st = await f.ask('state', { chatId: 'chat1' });
+  assert.equal(st.settings.presetPicks.length, 2, '둘 다 끈 것은 저장 안 함');
+  const { room } = await f.ask('open', { chatId: 'chat1', game: 'yut', seats: ['tae', 'ha'], pieces: 1 });
+  await f.ask('chat', { roomId: room.id, text: '안녕' });
+  const scene = f.calls.filter((q) => q.messages[0].content.startsWith('You play')).at(-1).messages[0].content;
+  assert.ok(scene.includes('## 말투\n태오, 하윤는 신우에게 호칭을 지킨다.'), scene.slice(-400));
+  assert.ok(!scene.includes('원문 근거만') && !scene.includes('{{') && scene.includes('核心规则'));
+  await f.ask('close', { roomId: room.id, minutes: 10 });
+  const close = f.calls.find((q) => q.messages[0].content.startsWith('A game session')).messages;
+  assert.ok(close[0].content.includes('MEMORY WRITING GUIDE') && close[0].content.includes('원문 근거만') && close[0].content.includes('核心规则'));
+  assert.ok(!close[0].content.includes('호칭을 지킨다'));
+  assert.ok(close[1].content.includes('[이름] 신우, 태오, 하윤'));
 });

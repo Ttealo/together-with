@@ -32,6 +32,10 @@ const api = {
   characters: { get: async (id) => ({ tae: { id: 'tae', name: '태오', description: 'GM' }, ha: { id: 'ha', name: '하윤' } })[id] || null },
   personas: { get: async () => null, getActive: async () => ({ id: 'p1', name: '신우' }) },
   connections: { list: async () => [{ id: 'c1', name: '[SNS·휴대폰·구독] DeepSeek V4.1 Flash' }] },
+  presets: {
+    list: async () => ({ data: [{ id: 'pr1', name: '한국어 RP · 기본' }, { id: 'pr2', name: '한국어 · 요약 및 기억 분석' }], total: 2 }),
+    get: async (id) => ({ pr1: { id: 'pr1', name: '한국어 RP · 기본', prompt_order: [{ id: 'b1', name: '한국어 · rp', content: '한국어로 자연스럽게 서술하고 {{char}} 고유의 말투와 호칭을 유지한다. {{user}}의 말을 대신 쓰지 않는다.', enabled: true }, { id: 'b2', name: 'Chat History', content: '', marker: 'chat_history' }, { id: 'b3', name: '문체', content: '짧은 문장, 감각 묘사.', enabled: false }] }, pr2: { id: 'pr2', name: '한국어 · 요약 및 기억 분석', prompt_order: [{ id: 'm1', name: '한국어 · summary', content: '제공된 원문에 근거해서만 요약한다.', enabled: true }] } })[id] || null,
+  },
   world_books: { list: async () => ({ data: [{ id: 'b1', name: '시트 책' }] }), entries: { list: async () => ({ data: [{ id: 'e1', comment: '소지금 틀', content: '## 소지금 [모두]\n신우: 300' }] }), get: async () => ({ id: 'e1', comment: '소지금 틀', content: '## 소지금 [모두]\n신우: 300\n태오: 200' }), create: async () => ({ id: 'e9' }), update: async () => ({}) } },
   generate: { quiet: async (r) => ({ content: await llm(r) }), raw: async (r) => ({ content: await llm(r) }) },
   registerInterceptor: () => () => {},

@@ -696,6 +696,32 @@ export const GUIDES = {
 - 固有名直用禁止: 기존 고유명사를 AI 생성 요소의 이름으로 그대로 재사용하지 않음.
 - 文脈整合: 능동 전개와 변주는 직전 장면, 누적 맥락, 관계 단계, 세계관 규칙 안에서만 수행.`,
 };
+// 흐름 정리·마무리 기억 글 지침(0.8.1). 기록점검 §4: 주체 섞임(누가 빌고 누가 던졌나), 본명/닉 섞임, 우연을 인과로, 맞춤법.
+GUIDES.memory = `MEMORY WRITING GUIDE (Korean)
+- Write only what the log and engine lines show. Do not add events, bets, promises, feelings or relationships that are not there.
+- Keep the subject of every action exact: who said it, who wished for it, who threw, who moved, who captured whom, who won. Never merge two people's actions into one (e.g. A wished for 개 and B then threw 개 → "A가 개를 빌었고, 마침 B가 개를 던졌다", not "B의 기도가 통했다").
+- Throws are random. A wish or prediction that happened to come true is luck or a running joke at most, never a real power or cause.
+- Use each person's name exactly as given in [이름]; one person is always one name. If the user's seat has a table nickname and a real name, use the nickname and keep it the same in every line.
+- Results, positions and who captured whom come from the engine lines only.
+- Keep it short and concrete: what happened, the mood, the jokes and rivalries that will be remembered. Natural Korean with correct spelling and grammar (e.g. 빌자, not 빌리자); no translationese.`;
+// 본편 프리셋에서 고른 블록(0.8.1): { presetId, blockId, name, presetName, talk: 대화 장면에, memory: 흐름 정리·마무리에 }
+export function cleanPresetPick(p = {}) {
+  return { presetId: str(p.presetId, 80), blockId: str(p.blockId, 80), name: str(p.name, 80), presetName: str(p.presetName, 80), talk: p.talk !== false, memory: !!p.memory };
+}
+// 프리셋 블록 → 넣을 수 있는 것만(내용 있는 글 블록, 표시자·분류 제외)
+export const usableBlock = (b) => !!b && typeof b.content === 'string' && b.content.trim() && !b.marker;
+// 고른 블록들의 글. blocks = Map(`${presetId}:${blockId}` → 블록). {{user}}는 내 자리 이름, {{char}}는 테이블 사람들, 나머지 매크로는 지운다.
+export function presetText(picks, blocks, use, { me = '', names = '' } = {}) {
+  const out = [];
+  for (const p of picks || []) {
+    if (!p[use]) continue;
+    const b = blocks.get(`${p.presetId}:${p.blockId}`);
+    if (!usableBlock(b)) continue;
+    const t = b.content.replace(/\{\{user\}\}/gi, me || '사용자').replace(/\{\{char\}\}/gi, names || '테이블의 사람들').replace(/\{\{[^{}]*\}\}/g, '').trim();
+    if (t) out.push(`## ${p.name || b.name || '블록'}\n${t}`);
+  }
+  return out.length ? `[본편 프리셋에서 고른 지침 — 위의 형식·게임 사실 규칙과 부딪히면 위가 먼저]\n${out.join('\n\n')}` : '';
+}
 // 중국 쪽 모델(연결 이름·모델명) — 한국어 자연화 지침 「자동」일 때 켠다
 export const CN_MODEL_RE = /deepseek|qwen|qwq|glm|zhipu|chatglm|kimi|moonshot|minimax|abab|baichuan|doubao|hunyuan|ernie|wenxin|yi-|01-ai|stepfun|step-\d|internlm|spark/i;
 export const isCnModel = (cn) => !!cn && CN_MODEL_RE.test(`${cn.model || ''} ${cn.name || ''} ${cn.provider || ''}`);
@@ -761,10 +787,10 @@ Base everything on the log. Do not invent events.`,
 const fill = (t, vars) => t.replace(/\{\{(\w+)\}\}/g, (_, k) => (vars[k] ?? ''));
 // 테이블 장면: AI 자리 모두를 한 번에 굴린다. cast = [{ seat, card, past: [], trackers: [] }]
 // korean = 한국어 자연화 지침(中 모델용)을 붙일지
-export function buildTableMessages({ room, cast, me = '', meNote = '', rel = '', board = '', task, recent = 24, trackers = [], maxBeats = 5, rules = '', korean = false }) {
+export function buildTableMessages({ room, cast, me = '', meNote = '', rel = '', board = '', task, recent = 24, trackers = [], maxBeats = 5, rules = '', korean = false, extra = '' }) {
   const names = cast.map((c) => c.seat.name);
   const vars = { me: me || '나', game: GAMES[room.game]?.name || room.game, names: names.join(', '), max: String(maxBeats) };
-  const sys = [PROMPTS.table, GUIDES.talk, GUIDES.play, GUIDES.facts, korean ? GUIDES.korean : ''].filter(Boolean).map((t) => fill(t, vars)).join('\n\n');
+  const sys = [PROMPTS.table, GUIDES.talk, GUIDES.play, GUIDES.facts, extra, korean ? GUIDES.korean : ''].filter(Boolean).map((t) => fill(t, vars)).join('\n\n');
   const log = room.log.slice(-recent).map((l) => logLine(room, l)).filter(Boolean);
   const NL = '\n';
   const people = cast.map((c) => [
@@ -805,12 +831,15 @@ export function parseBeats(out, room) {
   if (!beats.length && out?.say && ais.length === 1) beats.push({ seat: ais[0].id, act: '', say: cleanSay(out.say) });
   return beats;
 }
-export function buildFlowMessages(room, lines) {
-  return [{ role: 'system', content: PROMPTS.flow }, { role: 'user', content: `${GAMES[room.game]?.name || room.game} — ${room.seats.map((s) => s.name).join(', ')}\n${room.flow.length ? `이미 정리된 흐름:\n${room.flow.join('\n')}\n\n` : ''}정리할 기록:\n${lines.join('\n')}` }];
+// 흐름 정리·마무리: 기억 글 지침 + 고른 프리셋 블록(extra) + 한국어 자연화(korean). names = 「시르(본명 백연희)」 같은 이름 줄.
+const memorySys = (base, { korean = false, extra = '' } = {}) => [base, GUIDES.memory, extra, korean ? GUIDES.korean : ''].filter(Boolean).join('\n\n');
+const nameLine = (room, names) => `[이름] ${names || room.seats.map((s) => s.name).join(', ')}`;
+export function buildFlowMessages(room, lines, { korean = false, extra = '', names = '' } = {}) {
+  return [{ role: 'system', content: memorySys(PROMPTS.flow, { korean, extra }) }, { role: 'user', content: `${GAMES[room.game]?.name || room.game} — ${room.seats.map((s) => s.name).join(', ')}\n${nameLine(room, names)}\n${room.flow.length ? `이미 정리된 흐름:\n${room.flow.join('\n')}\n\n` : ''}정리할 기록:\n${lines.join('\n')}` }];
 }
-export function buildCloseMessages(room, resultText) {
+export function buildCloseMessages(room, resultText, { korean = false, extra = '', names = '' } = {}) {
   const log = room.log.slice(room.flowedUpto).map((l) => logLine(room, l)).filter(Boolean).slice(-80);
-  return [{ role: 'system', content: PROMPTS.close }, { role: 'user', content: `${GAMES[room.game]?.name || room.game} — ${room.seats.map((s) => s.name).join(', ')}${room.story?.place ? ` @${room.story.place}` : ''}\n결과(엔진): ${resultText}\n${room.flow.length ? `흐름:\n${room.flow.join('\n')}\n` : ''}마지막 기록:\n${log.join('\n')}` }];
+  return [{ role: 'system', content: memorySys(PROMPTS.close, { korean, extra }) }, { role: 'user', content: `${GAMES[room.game]?.name || room.game} — ${room.seats.map((s) => s.name).join(', ')}${room.story?.place ? ` @${room.story.place}` : ''}\n${nameLine(room, names)}\n결과(엔진): ${resultText}\n${room.flow.length ? `흐름:\n${room.flow.join('\n')}\n` : ''}마지막 기록:\n${log.join('\n')}` }];
 }
 // 느슨한 JSON 읽기: 코드 울타리·앞뒤 글이 있어도, 깨졌으면 칸별로 긁어 온다
 export function parseLoose(text) {
@@ -835,7 +864,7 @@ const SETTINGS = 'settings.json';
 const INDEX = 'rooms/index.json';
 const ID_RE = /^[A-Za-z0-9_-]{4,80}$/;
 const roomPath = (id) => `rooms/${id}.json`;
-const DEFAULTS = { connectionId: '', summaryConnectionId: '', temperature: 0.9, maxTokens: 900, talk: 'normal', autoRun: 'step', pace: 'normal', flowAt: 60, recent: 24, minutesPerTurn: 1, pastLimit: 3, cardBudget: 6000, koGuide: 'auto' };
+const DEFAULTS = { connectionId: '', summaryConnectionId: '', temperature: 0.9, maxTokens: 900, talk: 'normal', autoRun: 'step', pace: 'normal', flowAt: 60, recent: 24, minutesPerTurn: 1, pastLimit: 3, cardBudget: 6000, koGuide: 'auto', presetPicks: [] };
 export const cleanSettings = (s = {}) => ({
   connectionId: str(s.connectionId, 80),
   summaryConnectionId: str(s.summaryConnectionId, 80),
@@ -850,6 +879,7 @@ export const cleanSettings = (s = {}) => ({
   pastLimit: clampInt(s.pastLimit, 0, 8, DEFAULTS.pastLimit),
   cardBudget: clampInt(s.cardBudget, 1500, 12000, DEFAULTS.cardBudget), // 자리마다 카드 분량(글자). 넘으면 말투·예시·지침은 두고 카드 나머지만 줄임
   koGuide: ['auto', 'on', 'off'].includes(s.koGuide) ? s.koGuide : DEFAULTS.koGuide, // 한국어 자연화 지침: 자동 = 중국 쪽 모델일 때
+  presetPicks: (Array.isArray(s.presetPicks) ? s.presetPicks : []).map(cleanPresetPick).filter((p) => p.presetId && p.blockId && (p.talk || p.memory)).slice(0, 40), // 본편 프리셋에서 고른 블록
 });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const secureRand = () => {
@@ -970,10 +1000,46 @@ export function start(api, opts = {}) {
     return list;
   };
   // 한국어 자연화 지침을 붙일지: 켬 / 끔 / 자동(캐릭터 AI 연결이 중국 쪽 모델이면). 연결을 비우면(본편과 같음) 모델을 알 수 없어 자동은 끔.
-  const koreanOn = async (user, settings) => {
+  // summary = 흐름 정리·마무리(정리용 연결 기준)
+  const koreanOn = async (user, settings, summary = false) => {
     if (settings.koGuide === 'on') return true;
-    if (settings.koGuide === 'off' || !settings.connectionId) return false;
-    return isCnModel((await connList(user)).find((x) => x.id === settings.connectionId));
+    const id = (summary && settings.summaryConnectionId) || settings.connectionId;
+    if (settings.koGuide === 'off' || !id) return false;
+    return isCnModel((await connList(user)).find((x) => x.id === id));
+  };
+  // 본편 프리셋 블록: 고른 프리셋만 읽는다(1분 캐시 — 프리셋을 고치면 곧 따라감). 권한이 없거나 못 읽으면 빈칸.
+  const presetCache = new Map();
+  const presetGet = async (user, id) => {
+    const k = `${user}:${id}`;
+    const hit = presetCache.get(k);
+    if (hit && Date.now() - hit.at < 60000) return hit.p;
+    let p = null;
+    try { p = await api.presets?.get?.(id, user); } catch (e) { log('warn', `프리셋 읽기 실패 — ${e?.message || e}`); }
+    presetCache.set(k, { at: Date.now(), p });
+    return p;
+  };
+  const pickedText = async (user, settings, use, vars) => {
+    const picks = settings.presetPicks.filter((p) => p[use]);
+    if (!picks.length) return '';
+    const blocks = new Map();
+    for (const id of new Set(picks.map((p) => p.presetId))) {
+      const p = await presetGet(user, id);
+      for (const b of (Array.isArray(p?.prompt_order) ? p.prompt_order : [])) if (b?.id) blocks.set(`${id}:${b.id}`, b);
+    }
+    return presetText(picks, blocks, use, vars);
+  };
+  // 마무리·흐름용 이름 줄: 내 자리 닉네임과 본명
+  const namesNote = async (room, user) => {
+    const others = room.seats.filter((s) => !s.me).map((s) => s.name);
+    const meSeat = room.seats.find((s) => s.me);
+    let me = meSeat?.name || '';
+    try {
+      if (room.originChatId) {
+        const p = await personaFor(await api.chats.get(room.originChatId, user), user);
+        if (p?.name && me && p.name !== me) me = `${me}(사용자 자리, 본명 ${p.name} — 기억 글에서는 「${meSeat.name}」로 통일)`;
+      }
+    } catch {}
+    return [me, ...others].filter(Boolean).join(', ');
   };
   const callLLM = async (user, messages, settings, { summary = false, temperature, maxTokens } = {}) => {
     const connectionId = (summary && settings.summaryConnectionId) || settings.connectionId;
@@ -1040,6 +1106,7 @@ export function start(api, opts = {}) {
         board, rules: rulesBlock(room.game === 'yut' ? YUT_RULES : [], room.rules),
         task, recent: settings.recent, trackers: visibleTrackers(room.trackers, null), maxBeats,
         korean: await koreanOn(user, settings),
+        extra: await pickedText(user, settings, 'talk', { me: me?.name || '', names: ais.map((s) => s.name).join(', ') }),
       });
       const out = parseLoose(await callLLM(user, msgs, settings));
       const nums = new Set([1, 2, 3, 4, 5, ...numsIn(board.replace(YUT_MAP, '')), ...numsIn(task)]); // 지도의 칸 번호는 사실 숫자로 치지 않는다
@@ -1093,7 +1160,8 @@ export function start(api, opts = {}) {
     const upto = room.log.length - Math.min(16, Math.floor(settings.flowAt / 3));
     const lines = room.log.slice(room.flowedUpto, upto).map((l) => logLine(room, l)).filter(Boolean);
     try {
-      const text = await callLLM(user, buildFlowMessages(room, lines), settings, { summary: true, temperature: 0.4, maxTokens: 700 });
+      const mopt = { korean: await koreanOn(user, settings, true), extra: await pickedText(user, settings, 'memory', { me: room.seats.find((s) => s.me)?.name || '', names: room.seats.filter((s) => !s.me).map((s) => s.name).join(', ') }), names: await namesNote(room, user) };
+      const text = await callLLM(user, buildFlowMessages(room, lines, mopt), settings, { summary: true, temperature: 0.4, maxTokens: 700 });
       const add = freshFlow(text.split(/\r?\n/).map((x) => x.trim()).filter((x) => /^[-•*]/.test(x)).map((x) => `- ${x.replace(/^[-•*]\s*/, '')}`), room.flow).slice(0, 8);
       if (!add.length) { room.flowedUpto = upto; return; }
       if (!add.length) return;
@@ -1371,7 +1439,8 @@ ${named.length ? `${named.map((s) => s.name).join(', ')}은(는) 불렸으니 �
         const result = resultText(room);
         let mem = null;
         try {
-          mem = cleanMemory(parseLoose(await callLLM(user, buildCloseMessages(room, result), settings, { summary: true, temperature: 0.4, maxTokens: 900 })));
+          const mopt = { korean: await koreanOn(user, settings, true), extra: await pickedText(user, settings, 'memory', { me: room.seats.find((s) => s.me)?.name || '', names: room.seats.filter((s) => !s.me).map((s) => s.name).join(', ') }), names: await namesNote(room, user) };
+          mem = cleanMemory(parseLoose(await callLLM(user, buildCloseMessages(room, result, mopt), settings, { summary: true, temperature: 0.4, maxTokens: 900 })));
         } catch (e) { log('warn', `마무리 정리 실패 — ${e?.message || e}`); }
         if (!mem || !mem.line) mem = cleanMemory({ ...(mem || {}), line: `${room.seats.map((s) => s.name).join('·')}와 ${room.title} — ${result}`, result });
         if (!mem.result) mem.result = result;
@@ -1463,6 +1532,19 @@ ${named.length ? `${named.map((s) => s.name).join(', ')}은(는) 불렸으니 �
     async connections(_p, user) {
       connCache.delete(user);
       return { connections: (await connList(user)).map((c) => ({ id: c.id, name: c.name || c.id, model: c.model || '' })) };
+    },
+    // 본편 프리셋 목록·블록(설정 화면에서 블록별로 고르기)
+    async presets(_p, user) {
+      try {
+        const r = await api.presets.list({ limit: 200, userId: user });
+        return { presets: (r?.data || []).map((p) => ({ id: p.id, name: p.name || p.id })) };
+      } catch (e) { throw new Error(`프리셋을 못 읽었어요(확장 권한 「presets」 확인) — ${e?.message || e}`); }
+    },
+    async presetBlocks({ presetId }, user) {
+      presetCache.delete(`${user}:${presetId}`);
+      const p = await presetGet(user, str(presetId, 80));
+      if (!p) throw new Error('프리셋을 찾지 못했어요.');
+      return { preset: { id: p.id, name: p.name }, blocks: (Array.isArray(p.prompt_order) ? p.prompt_order : []).filter(usableBlock).map((b) => ({ id: b.id, name: b.name || '(이름 없음)', enabled: b.enabled !== false, size: b.content.length, preview: cut(b.content, 300) })) };
     },
     async saveSettings({ settings }, user) {
       const s = cleanSettings({ ...(await loadSettings(user)), ...settings });
