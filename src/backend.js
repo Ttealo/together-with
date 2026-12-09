@@ -1,6 +1,6 @@
 import {
   clampInt, str, rid, cut, SEAT_COLORS, GAMES, MEMORY_MODES, storyNow, relOf, storyCastOf, fmtLabel, fmtHM, fmtSpan,
-  newYut, yutOptions, optionLabel, applyThrow, applyMove, yutAuto, yutObvious, yutBoardText, yutEventText, throwSticks, nodeName, actRepeats, nickOf, yutStanding, freshFlow, sayHabits, toGo, YUT_MAP,
+  newYut, yutOptions, optionLabel, optionBrief, castCard, isCnModel, applyThrow, applyMove, yutAuto, yutObvious, yutBoardText, yutEventText, throwSticks, nodeName, actRepeats, nickOf, yutStanding, freshFlow, sayHabits, toGo, YUT_MAP,
   cleanTracker, trackersFromText, trackersToText, visibleTrackers, cleanSeat, cleanMemory, logPush, seatName, logLine,
   buildInjection, buildTableMessages, parseBeats, buildFlowMessages, buildCloseMessages, parseLoose,
   YUT_RULES, rulesBlock, rulesFromText, rulesToText, cleanRule, beatFits, numsIn, PROCEED_RE, PURE_PROCEED_RE,
@@ -13,7 +13,7 @@ const SETTINGS = 'settings.json';
 const INDEX = 'rooms/index.json';
 const ID_RE = /^[A-Za-z0-9_-]{4,80}$/;
 const roomPath = (id) => `rooms/${id}.json`;
-const DEFAULTS = { connectionId: '', summaryConnectionId: '', temperature: 0.9, maxTokens: 900, talk: 'normal', autoRun: 'step', pace: 'normal', flowAt: 60, recent: 24, minutesPerTurn: 1, pastLimit: 3 };
+const DEFAULTS = { connectionId: '', summaryConnectionId: '', temperature: 0.9, maxTokens: 900, talk: 'normal', autoRun: 'step', pace: 'normal', flowAt: 60, recent: 24, minutesPerTurn: 1, pastLimit: 3, cardBudget: 6000, koGuide: 'auto' };
 export const cleanSettings = (s = {}) => ({
   connectionId: str(s.connectionId, 80),
   summaryConnectionId: str(s.summaryConnectionId, 80),
@@ -26,6 +26,8 @@ export const cleanSettings = (s = {}) => ({
   recent: clampInt(s.recent, 8, 80, DEFAULTS.recent),
   minutesPerTurn: clampInt(s.minutesPerTurn, 0, 10, DEFAULTS.minutesPerTurn),
   pastLimit: clampInt(s.pastLimit, 0, 8, DEFAULTS.pastLimit),
+  cardBudget: clampInt(s.cardBudget, 1500, 12000, DEFAULTS.cardBudget), // 자리마다 카드 분량(글자). 넘으면 말투·예시·지침은 두고 카드 나머지만 줄임
+  koGuide: ['auto', 'on', 'off'].includes(s.koGuide) ? s.koGuide : DEFAULTS.koGuide, // 한국어 자연화 지침: 자동 = 중국 쪽 모델일 때
 });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const secureRand = () => {
@@ -134,10 +136,6 @@ export function start(api, opts = {}) {
     for (const m of storyCastOf(chat)) if (!out.some((x) => x.characterId === m.id)) out.push({ characterId: m.id, name: m.name, from: 'story' });
     return out;
   };
-  const cardText = (c) => {
-    const t = [c?.description, c?.personality].map((x) => str(x, 6000).replace(/<!--[\s\S]*?-->/g, '').trim()).filter(Boolean).join('\n');
-    return t.length > 1600 ? `${t.slice(0, 1600)}…` : t;
-  };
 
   // ── 생성 ──
   const connCache = new Map();
@@ -148,6 +146,12 @@ export function start(api, opts = {}) {
     try { list = (await api.connections?.list?.(user)) || []; } catch {}
     connCache.set(user, { at: Date.now(), list });
     return list;
+  };
+  // 한국어 자연화 지침을 붙일지: 켬 / 끔 / 자동(캐릭터 AI 연결이 중국 쪽 모델이면). 연결을 비우면(본편과 같음) 모델을 알 수 없어 자동은 끔.
+  const koreanOn = async (user, settings) => {
+    if (settings.koGuide === 'on') return true;
+    if (settings.koGuide === 'off' || !settings.connectionId) return false;
+    return isCnModel((await connList(user)).find((x) => x.id === settings.connectionId));
   };
   const callLLM = async (user, messages, settings, { summary = false, temperature, maxTokens } = {}) => {
     const connectionId = (summary && settings.summaryConnectionId) || settings.connectionId;
@@ -196,14 +200,13 @@ export function start(api, opts = {}) {
     try {
       const idx = await loadIndex(user);
       const ais = room.seats.filter((s) => !s.me);
-      const each = ais.length > 2 ? 900 : 1300;
+      const me = room.seats.find((s) => s.me);
       const cast = [];
       for (const seat of ais) {
-        let card = seat.characterId ? cardText(await getChar(seat.characterId, user)) : '';
-        if (card.length > each) card = `${card.slice(0, each)}…`;
+        // 카드는 앞에서 자르지 않는다: 말투·예시 대사 먼저, 나머지, 카드 지침(0.8.0)
+        const card = seat.characterId ? castCard(await getChar(seat.characterId, user), { name: seat.name, user: me?.name || '', budget: settings.cardBudget }) : '';
         cast.push({ seat, card, past: pastFor(idx, room, seat, settings), trackers: room.trackers.filter((t) => t.scope === 'seat' && t.seat === seat.id) });
       }
-      const me = room.seats.find((s) => s.me);
       let rel = '';
       if (room.originChatId) rel = relOf(storyNow(await chatMessages(room.originChatId)).rel, room.seats.map((s) => s.name));
       const board = room.game === 'yut' && room.state ? yutBoardText(room.state, nameList(room)) : '';
@@ -214,6 +217,7 @@ export function start(api, opts = {}) {
         room, cast, me: me?.name || '나', meNote: await personaNote(room, user), rel,
         board, rules: rulesBlock(room.game === 'yut' ? YUT_RULES : [], room.rules),
         task, recent: settings.recent, trackers: visibleTrackers(room.trackers, null), maxBeats,
+        korean: await koreanOn(user, settings),
       });
       const out = parseLoose(await callLLM(user, msgs, settings));
       const nums = new Set([1, 2, 3, 4, 5, ...numsIn(board.replace(YUT_MAP, '')), ...numsIn(task)]); // 지도의 칸 번호는 사실 숫자로 치지 않는다
@@ -231,8 +235,8 @@ export function start(api, opts = {}) {
       const dropped = all.filter((b) => !kept.has(`${b.seat}|${b.say}`)).map((b) => ({ ts: Date.now(), seat: b.seat, say: str(b.say, 200), act: str(b.act, 120) }));
       if (dropped.length) { log('info', `판과 어긋난 토막 ${dropped.length}개 버림`); if (!defer) noteDropped(room, dropped); }
       if (!defer) logBeats(room, beats);
-      return { choice: str(out?.choice, 40).trim(), beats, proceed: out?.proceed === true, dropped };
-    } catch (e) { log('warn', `테이블 장면 실패 — ${e?.message || e}`); return { choice: '', beats: [], proceed: false, dropped: [] }; }
+      return { choice: str(out?.choice, 40).trim(), why: cut(str(out?.why, 200), 80), beats, proceed: out?.proceed === true, dropped };
+    } catch (e) { log('warn', `테이블 장면 실패 — ${e?.message || e}`); return { choice: '', why: '', beats: [], proceed: false, dropped: [] }; }
     finally { thinking.delete(key); }
   };
   const sideScene = async (roomId, user, settings, task, { maxBeats = 3 } = {}) => {
@@ -248,13 +252,14 @@ export function start(api, opts = {}) {
   const logBeats = (room, beats) => { for (const b of beats || []) logPush(room, { kind: 'say', seat: b.seat, act: b.act, text: b.say }); };
   const snapOf = (st) => ({ pos: st.players.map((p) => p.pos.slice()), last: st.last ? { ...st.last } : null, results: st.results.map((r) => r.n), turn: st.turn });
   // 엔진 사건 → 기록(그때 판 상태 snap + 연출용 ev)
-  const logEvents = (room, evs) => {
+  // why = AI가 그 수를 고른 까닭(이동 기록에만, 점검용)
+  const logEvents = (room, evs, why = '') => {
     const snap = room.state ? snapOf(room.state) : null;
     for (const ev of evs || []) {
       const t = yutEventText(ev, (s) => seatName(room, s));
       if (!t) continue;
       const e = { type: ev.type, r: ev.r || '', from: ev.from || '', to: ev.to || ev.at || '', count: ev.count || 0, victim: ev.victim || '', again: !!ev.again, ...(ev.saved ? { saved: true } : {}), ...(ev.sticks ? { sticks: ev.sticks } : {}) };
-      logPush(room, { kind: ev.type === 'win' ? 'win' : 'game', seat: ev.seat, text: t, ev: e, ...(snap ? { snap } : {}) });
+      logPush(room, { kind: ev.type === 'win' ? 'win' : 'game', seat: ev.seat, text: t, ev: e, ...(snap ? { snap } : {}), ...(why && ev.type === 'move' ? { why } : {}) });
     }
   };
 
@@ -311,7 +316,7 @@ export function start(api, opts = {}) {
       }
       if (st.phase !== 'move') break;
       const opts = yutOptions(st);
-      let pick = null, later = null;
+      let pick = null, later = null, why = '';
       if (!asked && T.turn && !yutObvious(st)) {
         asked = true;
         const names = nameList(room);
@@ -319,18 +324,19 @@ export function start(api, opts = {}) {
         const hit = [...new Set(sofar.filter((e) => e.type === 'capture').map((e) => seatName(room, e.victim)))];
         const sofarTxt = sofar.length ? `이번 차례에 방금 일어난 일: ${evLine(room, sofar)}.${hit.length ? ` 잡힌 사람(${hit.join(', ')})은 꼭 한마디 한다. ${victimNote(room, sofar.filter((e) => e.type === 'capture'))}.` : ''} beats는 이 일에 대한 반응도 담는다.\n` : '';
         const sc = await tableScene(room, user, settings,
-          `${sofarTxt}${seat.name}의 차례. 엔진이 던진 결과: ${st.results.map((r) => r.n).join(', ')}. ${seat.name}이(가) 아래 수 중 하나를 골라 choice에 id를 적는다(성격대로 고른다).
+          `${sofarTxt}${seat.name}의 차례. 엔진이 던진 결과: ${st.results.map((r) => r.n).join(', ')}. ${seat.name}이(가) 아래 수 중 하나를 골라 choice에 id를, why에 고른 까닭을 ${seat.name}의 성격대로 짧게 적는다. 꼬리표(잡기·위험·안전·지름길·새 말·남)는 엔진 계산이다.
 beats는 그 수가 판에 놓인 바로 뒤의 순간이다: ${seat.name}이(가) 왜 그걸 골랐는지 드러나는 행동·말이 먼저, 다른 사람의 짧은 참견은 뒤에(없어도 됨). 결과는 아래 설명 그대로만 말한다.
-${opts.map((o) => `${o.id} = ${optionLabel(o, names)}`).join('\n')}`,
+${opts.map((o) => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`,
           { chooser: seat, maxBeats: T.turn, defer: true, results: new Set([...happened.map((e) => e.r).filter(Boolean), ...recentResults(room)]) });
         noteDropped(room, sc.dropped);
         pick = opts.find((o) => o.id === sc.choice) || null;
+        why = pick ? sc.why : '';
         later = sc.beats;
       }
       if (!pick) pick = yutAuto(st);
       if (!pick) break;
       const evs = applyMove(st, pick.id);
-      logEvents(room, evs); happened.push(...evs);
+      logEvents(room, evs, why); happened.push(...evs);
       await beat();
       if (later?.length) { logBeats(room, later); talked = true; talkAt = happened.length; await beat(); }
     }

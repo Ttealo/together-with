@@ -21,7 +21,7 @@ function fakeHost() {
     if (sys.startsWith('Summarize')) return '- 초반은 태오가 앞섬\n- 하윤이 따라붙음';
     const ids = [...u.matchAll(/^(\d+:\S+) = /gm)].map((m) => m[1]);
     const who = (u.match(/\[지금\]\n(\S+)의 차례/) || [])[1] || '태오';
-    if (ids.length) return calls.length % 3 === 0 ? '음... 이걸로' : JSON.stringify({ choice: ids[ids.length - 1], beats: [{ who, act: '윷가락을 만지작거린다', say: '간다!' }, { who: '신우', say: '사용자 대사는 버려야 함' }] });
+    if (ids.length) return calls.length % 3 === 0 ? '음... 이걸로' : JSON.stringify({ why: '앞으로 민다', choice: ids[ids.length - 1], beats: [{ who, act: '윷가락을 만지작거린다', say: '간다!' }, { who: '신우', say: '사용자 대사는 버려야 함' }] });
     return JSON.stringify({ beats: [{ who: '태오', act: '코로 웃는다', say: '아 진짜?' }, { who: '하윤', say: '태오 오빠 또 시작이다' }, { who: '태오', say: '뭐가 또야' }] });
   };
   const api = {
@@ -99,6 +99,9 @@ test('방 열기 → 한 판 끝까지 → 마무리 → 본편 주입 → 기�
   assert.ok(cnt.nudges > 0, '한 사람씩 멈추고 「다음」으로 넘어감');
   const fullLog = [...f.files.entries()].find(([k]) => k.includes(room.id))[1].log; // 화면용 r.log는 최근 200줄뿐
   assert.ok(fullLog.some((l) => l.kind === 'say' && l.text === '간다!' && l.act === '윷가락을 만지작거린다'), 'AI가 고르며 행동·한마디');
+  assert.ok(fullLog.some((l) => l.kind === 'game' && l.ev?.type === 'move' && l.why === '앞으로 민다'), '고른 까닭(why)이 이동 기록에');
+  const pickCall = f.calls.find((q) => /^\d+:\S+ = /m.test(q.messages[1].content));
+  assert.ok(pickCall.messages[1].content.includes('옮긴 뒤'), '수마다 엔진 꼬리표');
   assert.ok(!r.log.some((l) => (l.text || '').includes('사용자 대사')), '사용자 자리 대사는 버림');
   assert.ok(r.log.some((l) => l.kind === 'game' && l.snap?.pos), '판 기록에 그때 상태');
   // 잡담: 테이블 전체가 한 장면으로(서로 주고받음), 모델 1회

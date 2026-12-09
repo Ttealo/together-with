@@ -536,7 +536,7 @@ export function setup(ctx) {
       ...visLog(r).map((l) => {
         const who = r.seats.find((s) => s.id === l.seat);
         if (l.kind === 'say' || l.kind === 'chat') return el('div', { class: l.kind }, [el('b', { text: `${who?.name || ''} ` }), l.act ? el('i', { text: `${l.act} ` }) : null, l.text ? `“${l.text}”` : null]);
-        if (l.kind === 'game' || l.kind === 'win') return el('div', { class: l.kind }, [el('span', { class: 'eng', text: '엔진' }), l.text, l.ev?.sticks ? el('span', { class: 'stk', title: '실제 나온 윷가락 면(■ 배 / □ 등, 첫 가락이 빽도 표시)', text: [...l.ev.sticks].map((x) => (x === '1' ? '■' : '□')).join('') }) : null]);
+        if (l.kind === 'game' || l.kind === 'win') return el('div', { class: l.kind }, [el('span', { class: 'eng', text: '엔진' }), l.text, l.ev?.sticks ? el('span', { class: 'stk', title: '실제 나온 윷가락 면(■ 배 / □ 등, 첫 가락이 빽도 표시)', text: [...l.ev.sticks].map((x) => (x === '1' ? '■' : '□')).join('') }) : null, l.why ? el('span', { style: 'opacity:.65;font-size:.9em', title: 'AI가 이 수를 고른 까닭', text: ` · 고른 까닭: ${l.why}` }) : null]);
         return el('div', { class: l.kind, text: l.text });
       }),
     ]);
@@ -782,6 +782,8 @@ export function setup(ctx) {
           num('recent', 'AI가 보는 최근 기록 수', 8, 80),
           num('pastLimit', '같은 사람의 지난 놀이 기억을 몇 개까지 보여 줄지', 0, 8),
           num('maxTokens', '캐릭터 응답 최대 토큰', 200, 4000),
+          num('cardBudget', '자리마다 캐릭터 카드 분량(글자) — 넘으면 말투·예시 대사·카드 지침은 두고 나머지만 줄임', 1500, 12000),
+          pick('koGuide', '한국어 자연화 지침(核心规则)', [['auto', '자동 — 캐릭터 AI 연결이 중국 쪽 모델(DeepSeek·Qwen·GLM·Kimi 등)이면 켬'], ['on', '늘 켬'], ['off', '끔']]),
         ]) : el('div', { class: 'm', text: '불러오는 중…' }),
         el('div', { class: 'tw-h', text: '본편에 들어가는 글(지금 채팅)' }),
         el('button', { class: 'tw-btn', text: '보기', onclick: async () => { try { S.preview = (await ask('preview', { chatId: S.chatId })).text || '(넣을 것 없음)'; drawer.render(); } catch (e) { fail(e); } } }),
