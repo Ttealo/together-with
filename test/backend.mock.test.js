@@ -1,7 +1,7 @@
 // 가짜 호스트로 백엔드 흐름 확인(실제 Lumiverse·모델 호출 없음). 실행: node --test test/backend.mock.test.js
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rollOrder, actorId, sideMembers, newYut, yutBoardText, yutAuto } from '../src/core.js';
+import { playContext, checkedMemory, sceneFits, linkMode, applyThrow, rollOrder, actorId, sideMembers, newYut, yutBoardText, yutAuto } from '../src/core.js';
 import { start, cleanRoom } from '../src/backend.js';
 
 function fakeHost() {
@@ -603,4 +603,102 @@ test('무작위는 주사위 없이 모든 참가자를 배정하고 잘못된 �
   assert.deepEqual(r.state.players.map(p => p.seat).sort(), ['me','s1','s2']);
   assert.deepEqual(r.state.orderRolls, [[],[],[]]);
   assert.equal(r.state.last, null);
+});
+
+test('추가 던짐과 같은 차례의 수 사용을 구별하고 모를 이월하지 않는다', () => {
+  const {room} = fixture(), st = room.state;
+  applyThrow(st,{n:'모', v:5});
+  assert.match(yutBoardText(st,['신우','태오'],'신우'), /신우 — 추가 던지기 필수/);
+  assert.equal(sceneFits(room,'모는 아껴 두면 좋아요.'),false);
+  assert.equal(sceneFits(room,'모부터 쓸게.'),false);
+  assert.equal(sceneFits(room,'모다! 한 번 더 던져.'),true);
+  applyThrow(st,{n:'걸',v:3});
+  assert.match(yutBoardText(st,['신우','태오'],'신우'), /지금 이동 필수/);
+  assert.equal(sceneFits(room,'걸 먼저 쓰고 남은 모로 옮기자.'),true);
+  assert.equal(sceneFits(room,'걸을 다음 차례에 쓸래.'),false);
+  assert.equal(sceneFits(room,'아껴 둔 모 하나 있는데.'),false);
+});
+
+test('음성 채널의 거리와 던진 사람, 기억의 주체를 구별한다', () => {
+  const {room} = fixture();
+  room.story.place='디스코드 음성 채널';
+  assert.equal(linkMode(room),'voice');
+  assert.equal(sceneFits(room,'그 국물 내가 다 떠먹어야 되니까.'),false);
+  assert.equal(sceneFits(room,'그럼 각자 시키고 계산은 내가 할게.'),true);
+  room.log.push({seat:'me',ev:{type:'throw',r:'도'}},{seat:'s1',ev:{type:'throw',r:'개'}});
+  assert.equal(sceneFits(room,'태오도 도였잖아.'),false);
+  assert.equal(sceneFits(room,'태오도 개였잖아.'),true);
+  const mem=checkedMemory(room,{scenes:['태오도 도였잖아.','장난을 쳤다.'],feelings:[{name:'신우',text:'아쉬웠다'},{name:'태오',text:'14칸 남아 아쉽다'}],hooks:['다음 판']});
+  assert.deepEqual(mem,{scenes:['장난을 쳤다.'],feelings:[],hooks:['다음 판']});
+  room.story.place='친구 집';
+  assert.equal(sceneFits(room,'그 국물 내가 다 떠먹어야 되니까.'),true);
+});
+
+test('팀 동료의 직전 이동과 완주를 잇고 잡힌 말의 과거 기여는 끊는다', () => {
+  const {room} = fixture();
+  room.state.mode='mixed'; room.state.phase='over';
+  room.state.players=[{seat:'teamA',members:['me','s1'],pos:['done','done']},{seat:'s2',pos:['home','home']}];
+  room.log=[{kind:'chat',seat:'me',text:'잘했다고 해줘'}];
+  const move=(seat,from,to)=>room.log.push({seat,ev:{type:'move',from,to}});
+  move('me','o14','o17');move('s1','o17','END');
+  move('me','home','o3');
+  room.log.push({seat:'s2',ev:{type:'capture',victim:'teamA',to:'o3'}});
+  move('s1','o3','END');
+  assert.equal(playContext(room).match(/신우 → 태오 완주/g).length,1);
+  assert.match(playContext(room),/잘했다고 해줘/);
+});
+
+test('음성 채팅의 짧은 한마디에는 전원 답변을 붙이지 않는다', async () => {
+  const f=fakeHost();
+  f.messages.chat1[0].content=f.messages.chat1[0].content.replace('태오의 자취방','디스코드 음성 채널');
+  start(f.api,{delay:0});
+  const {room}=await f.ask('open',{chatId:'chat1',seats:['tae','ha']});
+  const x=await f.ask('chat',{roomId:room.id,text:'나 잘했지?'});
+  assert.equal(x.room.log.filter(l=>l.kind==='say').length,1);
+  assert.match(f.calls.at(-1).messages[1].content,/각자 다른 공간.*음성만/);
+  assert.match(f.calls.at(-1).messages[1].content,/max_beats=1/);
+});
+
+test('사용자의 모 직후 이동 전 추가 던지기 반응을 요청한다', async t => {
+  const f=fixture();
+  t.mock.method(globalThis.crypto,'getRandomValues',a=>{a.fill(0xffffffff);return a;});
+  await f.ask('throw',f.args);
+  const room=await waitIdle(f.ask,f.room.id);
+  assert.equal(room.state.phase,'throw');
+  assert.match(f.calls[0].messages[1].content,/모가 떴다.*즉시 한 번 더/);
+  assert.match(f.calls[0].messages[1].content,/request_type=reaction · max_beats=1/);
+});
+
+test('중앙·완주 직전에는 일반 반응 확률과 관계없이 팀 동료에게 판을 전달한다', async t => {
+  // 항상 모가 나오면 상대의 추가 던지기가 끝나지 않는다. 뒤의 AI는 도·개로 진행한다.
+  let n = 0;
+  t.mock.method(globalThis.crypto,'getRandomValues',a=>{a.fill(n++ % 2 ? 0 : 0xffffffff);return a;});
+  for (const [from,to,expected] of [['o5','c',/중앙 지름길을 확보/], ['a4','o17',/완주까지 3칸/]]) {
+    const f=fixture(), st=f.state;
+    f.room.seats.push({id:'s2',name:'하윤',characterId:'ha'});
+    st.mode='mixed'; st.phase='move'; st.results=[{n:'걸',v:3}];
+    st.players[0]={seat:'teamA',members:['me','s2'],pos:['done',from]};
+    const x=await f.ask('move',{...f.args,optId:'0:'+from});
+    assert.equal(x.room.state.players[0].pos[1],to);
+    for(let i=0;i<100&&!f.calls.length;i++) await new Promise(r=>setTimeout(r,5));
+    assert.match(f.calls[0].messages[1].content,expected);
+    assert.match(f.calls[0].messages[1].content,/같은 편 하윤/);
+    for(let i=0;i<200;i++) {
+      if (!(await f.ask('room', f.args)).room.running) break;
+      await new Promise(r=>setTimeout(r,5));
+    }
+    assert.equal((await f.ask('room',f.args)).room.running,false);
+  }
+});
+
+test('말을 건 상대의 정상적인 첫 반응은 남기고 이월 주장은 제거한다', async () => {
+  const f = fakeHost();
+  start(f.api,{delay:0});
+  const {room}=await f.ask('open',{chatId:'chat1',seats:['tae','ha']});
+  f.api.generate.quiet = async () => ({content:JSON.stringify({beats:[
+    {who:'하윤',say:'응?',act:'웃는다'},
+    {who:'태오',say:'잘했어! 모는 아껴서 다음 턴에 쓰자.',act:'고개를 끄덕인다'},
+  ]})});
+  const result=await f.ask('chat',{roomId:room.id,text:'태오 나 잘했지?'});
+  assert.deepEqual(result.room.log.filter(l=>l.kind==='say').map(l=>l.text),['응?','잘했어!']);
 });
