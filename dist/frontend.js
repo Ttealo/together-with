@@ -174,7 +174,7 @@ export function yutPath(from, v) {
   return e >= 0 ? out.slice(0, e + 1) : out;
 }
 // 윷 고정 규칙(엔진이 그대로 돌리는 것). 모델에게 [고정 규칙]으로 들어간다.
-const SOLO_RULE = '팀 없이 각자 한다(각자전). 던지는 순서는 방을 열 때 엔진이 정했다.';
+const SOLO_RULE = '팀 없이 각자 한다(각자전). 게임 시작 시 선공용 윷으로 순서를 정한다. 선공용 결과는 이동에 쓰지 않는다.';
 export const YUT_RULES = [
   '던지기 결과는 엔진이 정한다: 도=1칸, 개=2칸, 걸=3칸, 윷=4칸(한 번 더 던짐), 모=5칸(한 번 더 던짐), 빽도=1칸 뒤로.',
   '상대 말이 있는 칸에 멈추면 그 말을 잡아 대기로 돌려보내고, 잡은 사람은 한 번 더 던진다.',
@@ -221,6 +221,7 @@ export function shuffleSeats(seats, rand) {
 // 한 바퀴에 진영마다 한 차례. 추가 던짐·남은 수는 같은 조작자가 처리한다.
 export const sideMembers = p => p.members || [p.seat];
 export const actorId = st => {
+  if (st.phase === 'ready') return null;
   const ids = sideMembers(st.players[st.turn]);
   return ids[(st.round - 1) % ids.length];
 };
@@ -249,6 +250,7 @@ export function yutRules(room) {
   if (!st?.mode) return YUT_RULES;
   return [
     ...YUT_RULES.filter(x => x !== SOLO_RULE),
+    st.phase === 'ready' ? `${modeName(st)} 진영(순서 미정): ${st.players.map(p => seatName(room, p.seat)).join(' / ')}.` :
     `${modeName(st)} 진영과 차례 순서: ${st.players.map(p => seatName(room, p.seat)).join(' → ')}.`,
     '같은 팀의 말은 공용이다. 한 바퀴에 진영별로 한 차례씩, 팀원은 표기 순서로 돌아가며 조작한다. 추가 던짐도 현재 조작자가 한다. 혼자 참가한 사람은 각각 독립 진영이다.',
     '판의 순위·잡기·업기·승리는 진영 단위다. 모든 말을 먼저 낸 진영 전원이 우승한다. 대사에는 팀명이 아니라 개인 이름을 쓴다.',
@@ -276,6 +278,24 @@ export function stakeText(room, finished = false) {
   const others = room.seats.filter(s => !winners.includes(s.id)).map(s => s.name).join('·');
   if (stake.kind === 'right') return `우승자 권리(미사용) · ${beneficiaries} — ${term}`;
   return `남은 약속 · ${others} → ${beneficiaries} · ${stake.kind === 'each' ? '각자 한 번' : '함께 한 번'} ${term}`;
+}
+
+// 선공전은 본판과 별개다. 동점 묶음 안에서만 다시 던진다.
+export function rollOrder(players, rand) {
+  const rank = (group, depth) => {
+    if (group.length < 2) return group;
+    if (depth === 16) return shuffleSeats(group, rand);
+    const buckets = new Map();
+    for (const entry of group) {
+      const { n, v } = throwSticks(rand);
+      entry.rolls.push(n);
+      if (!buckets.has(v)) buckets.set(v, []);
+      buckets.get(v).push(entry);
+    }
+    return [...buckets.keys()].sort((a, b) => b - a)
+      .flatMap(v => rank(buckets.get(v), depth + 1));
+  };
+  return rank(players.map(player => ({ player, rolls: [] })), 0);
 }
 
 export function newYut(seats, pieces = 4, mode = 'solo') {
@@ -408,6 +428,7 @@ export const yutObvious = (st) => {
   return o.length <= 1 || new Set(o.map((x) => `${x.to}|${x.capture.join()}|${x.count}`)).size <= 1;
 };
 export function yutBoardText(st, names, actor = '') {
+  if (st.phase === 'ready') return '게임 시작 전 준비 중. 선공과 차례는 미정이다. 참가자끼리 대화만 한다. 던짐·이동·순서를 지어내거나 진행하지 않는다.';
   const lines = st.players.map((p, i) => {
     const home = p.pos.filter((x) => x === 'home').length;
     const done = p.pos.filter((x) => x === 'done').length;
@@ -1235,7 +1256,7 @@ export function setup(ctx) {
   // 보인 기록까지의 판 상태(마지막으로 보인 snap). 다 보였으면 지금 상태.
   const viewState = (r) => {
     const st = r.state;
-    if (!st || !revealing()) return st;
+    if (!st || st.phase === 'ready' || !revealing()) return st;
     const v = visLog(r);
     for (let i = v.length - 1; i >= 0; i--) if (v[i].snap) return { ...st, phase: 'play', players: st.players.map((p, k) => ({ ...p, pos: v[i].snap.pos[k] || p.pos })), last: v[i].snap.last, results: (v[i].snap.results || []).map((n) => ({ n })), round: v[i].snap.round ?? st.round, turn: v[i].snap.turn ?? st.turn };
     return { ...st, phase: 'play', round: 1, turn: 0, results: [], players: st.players.map((p) => ({ ...p, pos: p.pos.map(() => 'home') })) };
@@ -1487,7 +1508,7 @@ export function setup(ctx) {
       el('div', { class: 'tw-stage' }, [
         el('div', { class: 'tw-players' }, r.seats.map((s) => playerPill(r, s, vs))),
         boardBox(r, size, vs),
-        eventLine(r, vs),
+        r.status === 'open' && r.state?.orderRolls && !r.state.last ? null : eventLine(r, vs),
         r.stake ? el('div', { class: 'm', style: 'max-width:100%;overflow-wrap:anywhere;text-align:center', text: stakeText(revealing() && r.status === 'open' ? { stake: r.stake } : r, r.status === 'closed') }) : null,
         actions(r),
       ]),
@@ -1574,7 +1595,7 @@ export function setup(ctx) {
   // 규칙 안내(사람이 읽는 것) + 이 방 설정 + 로어북에서 가져온 규칙(등급)
   function rulesView(r) {
     const st = r.state;
-    const order = st ? st.players.map(p => seatName(r, p.seat)).join(' → ') : '';
+    const order = st && st.phase !== 'ready' ? st.players.map(p => seatName(r, p.seat)).join(' → ') : '';
     return el('div', { class: 'tw-log tw-guide' }, [
       el('div', { class: 'tw-card' }, [
         el('div', { class: 't', text: `${GAMES[r.game]?.name || r.game} — 이 방` }),
@@ -1690,7 +1711,15 @@ export function setup(ctx) {
       const cur = r.seats.find((s) => s.id === actorId(st));
       const busyAI = r.running || !!r.thinking;
       const mineNow = r.myTurn && (st.phase === 'throw' || st.phase === 'move');
-      if (revealing() && (gameAhead() || !mineNow)) box.append(el('button', { class: 'tw-btn', text: '⏩ 빨리 보기', onclick: skipAll }));
+      if (st.orderRolls && !st.last) {
+        const order = st.players.map((p, i) => `${seatName(r, p.seat)} (${st.orderRolls[i].join('·')})`).join(' → ');
+        box.append(el('div', { class: 'tw-res', text: `${cur.name} 선공` }),
+          el('div', { class: 'm', style: 'text-align:center;overflow-wrap:anywhere', text: order }));
+      }
+      if (st.phase === 'ready') box.append(
+        el('div', { class: 'm', style: 'text-align:center', text: '시작 전에 자유롭게 대화해요. 시작을 누르면 윷으로 순서를 정하고, 동점인 쪽만 다시 던져요.' }),
+        el('button', { class: 'tw-btn pri tw-next', text: '게임 시작 · 선공 정하기', disabled: S.busy || busyAI || revealing(), onclick: () => act('start', { roomId: r.id, revision: st.revision }) }));
+      else if (revealing() && (gameAhead() || !mineNow)) box.append(el('button', { class: 'tw-btn', text: '⏩ 빨리 보기', onclick: skipAll }));
       else if (st.phase === 'over') box.append(el('div', { class: 'tw-res', text: `${seatName(r, st.players[st.winner].seat)} 승리! 「마무리」로 기억을 남겨요.` }));
       else if (r.myTurn && st.phase === 'throw') box.append(el('button', { class: 'tw-btn pri tw-next', text: S.busy ? '…' : '🎲 윷 던지기', disabled: S.busy, onclick: () => act('throw', { roomId: r.id, revision: st.revision ?? 0 }) }));
       else if (r.myTurn && st.phase === 'move') {

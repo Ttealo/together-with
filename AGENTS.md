@@ -18,7 +18,7 @@
   - 설치본(`D:\AI\Lumiverse\data\extensions\together_with\repo`)
   - 고칠 일이 있으면 사용자 요청을 받고, `D:\AI\Lumiverse_setting\백업\YYYY-MM-DD_together\`에 백업한 뒤에 한다.
 - **실제 모델 호출(유료) 시험은 사용자 승인 뒤에만** 한다. 평소 시험은 가짜 호스트로 한다.
-- **커밋·푸시는 사용자가 말할 때만** 한다. 저장소는 `https://github.com/Ttealo/together-with`(main에 바로 올려 왔다). 앱에는 사용자가 확장 패널에서 업데이트해야 반영된다.
+- **사용자가 요청한 수정은 테스트와 빌드가 통과하면 별도 승인 없이 커밋하고 푸시한다.** 계획 단계나 사용자 판단이 필요한 미결 사항은 먼저 확인한다. 저장소는 `https://github.com/Ttealo/together-with`(main에 바로 올려 왔다). 앱에는 사용자가 확장 패널에서 업데이트해야 반영된다.
 - `.env`·API 키·`owner.credentials`·로그인 정보 파일은 열지 않는다.
 - 소스는 `src/`만 고친다. `dist/`는 `npm run build`로 만든다(직접 고치지 않는다).
 - 버전을 올리면 `package.json`·`spindle.json`·`README.md` 첫 줄을 같이 올리고, `PLAN.md`에 장 하나를 추가한다.

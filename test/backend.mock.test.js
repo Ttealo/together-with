@@ -1,7 +1,7 @@
 // 가짜 호스트로 백엔드 흐름 확인(실제 Lumiverse·모델 호출 없음). 실행: node --test test/backend.mock.test.js
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { actorId, sideMembers, newYut, yutBoardText, yutAuto } from '../src/core.js';
+import { rollOrder, actorId, sideMembers, newYut, yutBoardText, yutAuto } from '../src/core.js';
 import { start, cleanRoom } from '../src/backend.js';
 
 function fakeHost() {
@@ -98,6 +98,7 @@ test('방 열기 → 한 판 끝까지 → 마무리 → 본편 주입 → 기�
   const { room } = await f.ask('open', { chatId: 'chat1', game: 'yut', seats: ['tae', 'ha'], pieces: 2 });
   assert.equal(room.seats.length, 3);
   assert.equal(room.story.place, '태오의 자취방');
+  await f.ask('start', { roomId: room.id });
   // 진행 중 주입
   let out = await f.h.intercept([{ role: 'user', content: 'hi' }], { chatId: 'chat1', userId: 'u1' });
   assert.ok(out.at(-1).content.includes('진행 중: 윷놀이'));
@@ -384,6 +385,7 @@ test('말 양 끔: 2~4인 방 생성부터 승리와 마무리까지 모델 없�
     await f.ask('saveSettings', { settings: { talk: 'off', autoRun: 'toMe' } });
     const opened = await f.ask('open', { chatId: 'chat1', seats: ['tae', 'ha', 'third'].slice(0, n - 1), pieces: 1 });
     const roomId = opened.room.id;
+    await f.ask('start', { roomId });
     let r = await waitIdle(f.ask, roomId);
     assert.equal(r.seats.length, n);
     for (let i = 0; r.state.phase !== 'over' && i < 300; i++) {
@@ -438,6 +440,7 @@ test('진영별 방 생성과 재개, 승리, 내기, 종료 흔적, 본편 기�
     await f.ask('saveSettings', { settings: { talk: 'off', autoRun: 'toMe' } });
     const opened = await f.ask('open', { chatId:'chat1', mode, groups, pieces: 1, seats: ['tae','ha','third'].slice(0,groups.length-1), stake: { kind, text: '저녁 메뉴 선택' } });
     const roomId = opened.room.id;
+    await f.ask('start', { roomId });
     let r = await waitIdle(f.ask, roomId);
     assert.equal(r.state.players.length, groups.filter(g => g === 'solo').length + new Set(groups.filter(g => g !== 'solo')).size);
     for (let i=0; i<400 && r.state.phase !== 'over'; i++) {
@@ -484,6 +487,7 @@ test('같은 팀 AI의 차례에는 사용자 조작 불가, 실제 조작자·�
   await f.ask('saveSettings',{settings:{talk:'off',autoRun:'toMe'}});
   const {room}=await f.ask('open',{chatId:'chat1',seats:['tae','ha'],mode:'mixed',groups:['A','A','solo'],stake:{kind:'each',text:'소원 하나'}});
   const roomId=room.id;
+  await f.ask('start', { roomId });
   await waitIdle(f.ask,roomId);
   const saved=f.files.get('u1|rooms/'+roomId+'.json'), st=saved.state;
   st.round=2; st.turn=st.players.findIndex(p=>p.seat==='teamA');
@@ -502,4 +506,39 @@ test('같은 팀 AI의 차례에는 사용자 조작 불가, 실제 조작자·�
   assert.doesNotMatch(prompt,/팀 없이 각자/);
   assert.match(prompt,/하윤 → 신우·태오/);
   assert.match(prompt,/공용/);
+});
+
+test('준비 대화·재입장·진행 요청은 선공과 본판을 시작하지 않는다', async () => {
+  const f = fakeHost();
+  start(f.api, { delay: 0 });
+  const {room} = await f.ask('open', {chatId:'chat1', seats:['tae','ha']});
+  const roomId = room.id;
+  assert.equal(actorId(room.state), null);
+  assert.equal(room.myTurn, false);
+  assert.equal(f.calls.length, 0);
+  await f.ask('chat', {roomId, text:'시작하자!'});
+  assert.ok(f.calls.some(c => c.messages[1].content.includes('선공과 차례는 미정')));
+  await f.ask('nudge', {roomId});
+  await assert.rejects(f.ask('throw', {roomId}));
+  const saved = (await f.ask('room', {roomId})).room;
+  assert.equal(saved.state.phase, 'ready');
+  assert.equal(saved.state.last, null);
+  assert.ok(saved.log.some(l => l.kind === 'say'));
+  const r = (await f.ask('start', {roomId, revision:0})).room;
+  assert.equal(r.state.phase, 'throw');
+  assert.equal(r.state.orderRolls.length, 3);
+  assert.equal(r.state.last, null);
+  assert.deepEqual(r.state.results, []);
+  assert.equal(r.state.turns, 0);
+  await assert.rejects(f.ask('start', {roomId}));
+  await f.ask('chat', {roomId, text:'진행해'});
+  assert.equal((await f.ask('room',{roomId})).room.state.last, null);
+});
+
+test('선공전은 동점 진영만 재투척하고 원래 팀을 유지한다', () => {
+  const bits = [...'11001100111010000000'];
+  const order = rollOrder(['A','B','C'], () => bits.shift() === '1' ? 0 : 1);
+  assert.deepEqual(order.map(x => x.player), ['C','B','A']);
+  assert.deepEqual(order.map(x => x.rolls), [['걸'],['개','모'],['개','빽도']]);
+  assert.equal(bits.length, 0);
 });

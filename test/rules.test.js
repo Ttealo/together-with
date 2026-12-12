@@ -68,6 +68,8 @@ test('말 양 「끔」: 모델을 부르지 않고 엔진이 끝까지 둔다',
   start(f.api, { delay: 0 });
   await f.ask('saveSettings', { settings: { talk: 'off', autoRun: 'toMe' } });
   const { room } = await f.ask('open', { chatId: 'chat1', game: 'yut', seats: ['tae', 'ha'], pieces: 1 });
+  const started = await f.ask('start', { roomId: room.id });
+  if (!started.room.myTurn) await f.ask('nudge', { roomId: room.id });
   let r = await idle(f.ask, room.id);
   for (let i = 0; i < 400 && r.state.phase !== 'over'; i++) {
     if (r.myTurn) { if (r.state.phase === 'throw') await f.ask('throw', { roomId: room.id }); else await f.ask('move', { roomId: room.id, optId: r.options[0].id }); }
@@ -87,6 +89,8 @@ test('장면: 판과 어긋난 토막은 버리고, 규칙 칸·사실 칸이 �
   start(f.api, { delay: 0 });
   await f.ask('saveSettings', { settings: { talk: 'normal', autoRun: 'step' } });
   const { room } = await f.ask('open', { chatId: 'chat1', game: 'yut', seats: ['tae', 'ha'], pieces: 2 });
+  const started = await f.ask('start', { roomId: room.id });
+  if (!started.room.myTurn) await f.ask('nudge', { roomId: room.id });
   await f.ask('importRules', { roomId: room.id, entryId: 'e1' });
   let r = await idle(f.ask, room.id);
   // 내 차례면 던져서 AI 차례로 넘긴다

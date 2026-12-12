@@ -275,7 +275,7 @@ export function setup(ctx) {
   // 보인 기록까지의 판 상태(마지막으로 보인 snap). 다 보였으면 지금 상태.
   const viewState = (r) => {
     const st = r.state;
-    if (!st || !revealing()) return st;
+    if (!st || st.phase === 'ready' || !revealing()) return st;
     const v = visLog(r);
     for (let i = v.length - 1; i >= 0; i--) if (v[i].snap) return { ...st, phase: 'play', players: st.players.map((p, k) => ({ ...p, pos: v[i].snap.pos[k] || p.pos })), last: v[i].snap.last, results: (v[i].snap.results || []).map((n) => ({ n })), round: v[i].snap.round ?? st.round, turn: v[i].snap.turn ?? st.turn };
     return { ...st, phase: 'play', round: 1, turn: 0, results: [], players: st.players.map((p) => ({ ...p, pos: p.pos.map(() => 'home') })) };
@@ -527,7 +527,7 @@ export function setup(ctx) {
       el('div', { class: 'tw-stage' }, [
         el('div', { class: 'tw-players' }, r.seats.map((s) => playerPill(r, s, vs))),
         boardBox(r, size, vs),
-        eventLine(r, vs),
+        r.status === 'open' && r.state?.orderRolls && !r.state.last ? null : eventLine(r, vs),
         r.stake ? el('div', { class: 'm', style: 'max-width:100%;overflow-wrap:anywhere;text-align:center', text: stakeText(revealing() && r.status === 'open' ? { stake: r.stake } : r, r.status === 'closed') }) : null,
         actions(r),
       ]),
@@ -614,7 +614,7 @@ export function setup(ctx) {
   // 규칙 안내(사람이 읽는 것) + 이 방 설정 + 로어북에서 가져온 규칙(등급)
   function rulesView(r) {
     const st = r.state;
-    const order = st ? st.players.map(p => seatName(r, p.seat)).join(' → ') : '';
+    const order = st && st.phase !== 'ready' ? st.players.map(p => seatName(r, p.seat)).join(' → ') : '';
     return el('div', { class: 'tw-log tw-guide' }, [
       el('div', { class: 'tw-card' }, [
         el('div', { class: 't', text: `${GAMES[r.game]?.name || r.game} — 이 방` }),
@@ -730,7 +730,15 @@ export function setup(ctx) {
       const cur = r.seats.find((s) => s.id === actorId(st));
       const busyAI = r.running || !!r.thinking;
       const mineNow = r.myTurn && (st.phase === 'throw' || st.phase === 'move');
-      if (revealing() && (gameAhead() || !mineNow)) box.append(el('button', { class: 'tw-btn', text: '⏩ 빨리 보기', onclick: skipAll }));
+      if (st.orderRolls && !st.last) {
+        const order = st.players.map((p, i) => `${seatName(r, p.seat)} (${st.orderRolls[i].join('·')})`).join(' → ');
+        box.append(el('div', { class: 'tw-res', text: `${cur.name} 선공` }),
+          el('div', { class: 'm', style: 'text-align:center;overflow-wrap:anywhere', text: order }));
+      }
+      if (st.phase === 'ready') box.append(
+        el('div', { class: 'm', style: 'text-align:center', text: '시작 전에 자유롭게 대화해요. 시작을 누르면 윷으로 순서를 정하고, 동점인 쪽만 다시 던져요.' }),
+        el('button', { class: 'tw-btn pri tw-next', text: '게임 시작 · 선공 정하기', disabled: S.busy || busyAI || revealing(), onclick: () => act('start', { roomId: r.id, revision: st.revision }) }));
+      else if (revealing() && (gameAhead() || !mineNow)) box.append(el('button', { class: 'tw-btn', text: '⏩ 빨리 보기', onclick: skipAll }));
       else if (st.phase === 'over') box.append(el('div', { class: 'tw-res', text: `${seatName(r, st.players[st.winner].seat)} 승리! 「마무리」로 기억을 남겨요.` }));
       else if (r.myTurn && st.phase === 'throw') box.append(el('button', { class: 'tw-btn pri tw-next', text: S.busy ? '…' : '🎲 윷 던지기', disabled: S.busy, onclick: () => act('throw', { roomId: r.id, revision: st.revision ?? 0 }) }));
       else if (r.myTurn && st.phase === 'move') {
