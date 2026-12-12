@@ -1085,6 +1085,26 @@ width:100%;height:100%;display:flex;flex-direction:column;background:var(--tw-bg
 .tw-board{display:block;background:#ead8b1;border-radius:20px;box-shadow:inset 0 0 0 3px #b8925a,0 24px 50px -24px rgba(0,0,0,.65)}
 .tw-evline{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;justify-content:center;min-height:30px;padding:5px 14px;border-radius:999px;background:var(--tw-el);border:1px solid var(--tw-bd);font-size:13px;max-width:min(560px,100%);text-align:center}
 .tw-evline:empty,.tw-evline.none{visibility:hidden}
+.tw-dice{width:100%;max-width:520px;margin-block:auto;padding:24px 10px;text-align:center;border:1px solid #947244;border-radius:20px;background:radial-gradient(ellipse at top,#264f49,#112d2d 85%);color:#ffefce;box-shadow:inset 0 0 0 5px #102626,inset 0 0 0 6px #c3a16455}
+.tw-dice>small{font-size:11px;letter-spacing:2px;color:#e8c681}
+.tw-dice>strong{display:block;margin:4px auto 20px;font-size:18px}
+.tw-dice-row{display:flex;justify-content:center;gap:clamp(5px,1vw,14px)}
+.tw-dice .tw-die{display:flex;align-items:center;flex-direction:column;gap:8px;flex:1;min-width:0;max-width:108px;padding:0;border:0;background:none;color:inherit;font:inherit;opacity:1}
+.tw-die:not(:disabled){cursor:pointer}
+.tw-die:not(:disabled):hover .tw-face,.tw-die.win .tw-face{box-shadow:0 0 0 3px #ffce75,0 0 22px #ffce7555}
+.tw-die>span:last-child{max-width:100%;overflow-wrap:anywhere;font-size:12px}
+.tw-face{position:relative;display:grid;place-items:center;width:min(90%,70px);aspect-ratio:1;border-radius:21%;background:linear-gradient(145deg,#fffbea,#f6dfb8);color:#372719;font:bold clamp(20px,4vw,30px)/1 system-ui;font-variant-numeric:tabular-nums;box-shadow:0 4px 0 #bd9664,0 9px 12px #0006,inset 0 2px 2px #fff;margin:6px 0}
+.tw-face:before,.tw-face:after{content:'';position:absolute;inset:10%;background:radial-gradient(circle,#966838 0 1.5px,transparent 2px) 0 0/6px 6px no-repeat,radial-gradient(circle,#966838 0 1.5px,transparent 2px) 100% 100%/6px 6px no-repeat}
+.tw-face:after{transform:rotate(90deg)}
+.tw-die.rolling .tw-face{animation:tw-tumble .42s linear infinite alternate}
+.tw-die.rolling .tw-face:after{animation:tw-pips .15s steps(1) infinite}
+@keyframes tw-pips{50%{opacity:0}}
+.tw-die.landed .tw-face{animation:tw-land .25s ease-out}
+@keyframes tw-tumble{0%{transform:translate(-3px,0) rotate(-15deg)}45%{transform:translate(2px,-11px) rotate(170deg) scale(.88)}100%{transform:translate(3px,1px) rotate(370deg)}}
+@keyframes tw-land{0%{transform:scale(1.16) rotate(9deg)}55%{transform:scale(.92) rotate(-4deg)}100%{transform:none}}
+@media(prefers-reduced-motion:reduce){.tw-die.rolling .tw-face:after,.tw-die.rolling .tw-face,.tw-die.rolling .tw-face:after{animation:tw-pips .15s steps(1) infinite}
+@keyframes tw-pips{50%{opacity:0}}
+.tw-die.landed .tw-face{animation:none}}
 .tw-stage .tw-act{width:100%;max-width:520px;display:flex;flex-direction:column;align-items:stretch;gap:8px}
 .tw-next{font-size:15px;font-weight:700;padding:11px 18px;border-radius:999px}
 .tw-opts{display:flex;flex-direction:column;gap:5px;max-height:170px;overflow:auto}.tw-opts button{text-align:left}
@@ -1183,6 +1203,8 @@ export function setup(ctx) {
   // 던짐 = (차례가 바뀌면 배너) → 윷가락 굴림 → 결과 / 이동 = 말이 칸을 따라 걸음 / 잡기·승리 = 효과 / 대사 = 타자.
   // 처음 들어온 방은 지난 기록을 다 보인 채로 시작. 판·말풍선은 「보인 기록」까지의 상태로 그린다.
   function setRoom(room) {
+    // 시작 응답보다 먼저 도착한 갱신도 연출이 끝날 때까지 공개하지 않는다.
+    if (S.dice && room?.id === S.dice.id) { S.dice.latest = room; return; }
     if (!room) { S.room = null; return; }
     if (S.shownRoom !== room.id) { S.shownRoom = room.id; S.shown = new Set(room.log.map((l) => l.id)); S.queue = []; stopPlay(); S.turnSeat = room.state ? actorId(room.state) : ''; }
     for (const l of room.log) if (!S.shown.has(l.id) && !S.queue.includes(l.id) && !S.taken?.has(l.id)) S.queue.push(l.id);
@@ -1345,12 +1367,12 @@ export function setup(ctx) {
     const sub = room ? [room.story?.place, room.story?.startAt != null ? fmtLabel(room.story.startAt) : '', room.status === 'closed' ? '닫힌 방' : ''].filter(Boolean).join(' · ') : S.view === 'new' ? '새 방' : S.st?.chatName ? `${S.st.chatName}` : '캐릭터들과 같이 노는 방';
     return el('div', { class: 'tw-bar' }, [
       S.view !== 'lobby'
-        ? el('button', { class: 'tw-btn ghost', text: '← 방 목록', onclick: () => { skipAll(); S.view = 'lobby'; S.roomId = ''; S.room = null; S.error = ''; S.closing = null; refresh(); } })
+        ? el('button', { class: 'tw-btn ghost', text: '← 방 목록', disabled: !!S.dice, onclick: () => { skipAll(); S.view = 'lobby'; S.roomId = ''; S.room = null; S.error = ''; S.closing = null; refresh(); } })
         : el('span', { class: 'tw-logo', html: ICON }),
       el('div', { class: 'ttl' }, [el('b', { text: room ? room.title : '투게더' }), sub ? el('small', { text: sub }) : null]),
       el('span', { class: 'sp' }),
       room ? el('button', { class: `tw-btn ${S.tab === 'rules' ? 'on' : ''}`, text: '📖 규칙', title: '이 게임의 규칙 안내', onclick: () => { S.tab = 'rules'; render(); } }) : null,
-      room && room.status === 'open' ? el('button', { class: 'tw-btn', text: '마무리', title: '방을 닫고 기억을 남겨요', onclick: () => { S.closing = String(Math.max(10, (room.state?.turns || 0) * (S.st?.settings?.minutesPerTurn ?? 1))); render(); } }) : null,
+      room && room.status === 'open' ? el('button', { class: 'tw-btn', text: '마무리', disabled: !!S.dice, title: '방을 닫고 기억을 남겨요', onclick: () => { S.closing = String(Math.max(10, (room.state?.turns || 0) * (S.st?.settings?.minutesPerTurn ?? 1))); render(); } }) : null,
       el('button', { class: 'tw-x', text: '✕', title: '닫기 (Esc) — 방은 그대로', 'aria-label': '닫기', onclick: () => toggle(false) }),
     ]);
   }
@@ -1532,6 +1554,84 @@ export function setup(ctx) {
     return box;
   }
   const dots = () => el('span', { class: 'tw-dots' }, [el('i'), el('i'), el('i')]);
+  function diceStage(r) {
+    const st = r.state;
+    return r.status === 'open' && (st?.orderMethod ?? 'd20') === 'd20' &&
+      (st?.phase === 'ready' || (st?.orderMethod === 'd20' && st.orderRolls && !st.last));
+  }
+  const diceLocked = r => S.busy || S.talking || r.running || r.thinking || revealing() || S.closing != null;
+  function diceTray(r) {
+    const st = r.state, fx = S.dice, ready = st.phase === 'ready';
+    return el('div', { class: 'tw-dice' }, [
+      el('small', { text: 'D20 · 선공 결정' }),
+      el('strong', { 'aria-live': 'polite', text: fx?.label || (ready ? '내 주사위를 눌러 굴려요' : seatName(r, st.players[0].seat) + ' 선공') }),
+      el('div', { class: 'tw-dice-row' }, st.players.map((p,i) => {
+        const mine = sideMembers(p).includes('me'), name = seatName(r, p.seat);
+        const roll = fx?.faces[i];
+        const value = ready ? roll?.value ?? '?' : st.orderRolls[i].at(-1);
+        return el('button', { class: 'tw-die ' + (roll?.motion || (!ready && !i ? 'win' : '')),
+          disabled: !ready || !mine || diceLocked(r), 'data-die': String(i),
+          'aria-label': name + (ready && mine ? ' 주사위 굴리기' : ' 주사위 ' + value),
+          onclick: () => rollDice(r) }, [
+          el('span', { class: 'tw-face', text: String(value) }),
+          el('span', { text: (ready ? (mine ? '나 · ' : '') : (i + 1) + '위 · ') + name }),
+        ]);
+      })),
+    ]);
+  }
+  async function rollDice(r) {
+    if (diceLocked(r) || S.dice || S.room !== r || r.state.phase !== 'ready') return;
+    const fx = { id: r.id, label: '주사위를 굴리는 중…', faces: r.state.players.map(() => ({ motion: 'rolling', value: '?' })) };
+    S.dice = fx; S.busy = true; S.error = ''; render();
+    // 숫자 순환은 화면 효과뿐이다. 실제 값과 동점 재굴림은 엔진의 기록을 사용한다.
+    let tick = 0;
+    const timer = setInterval(() => {
+      tick++;
+      fx.faces.forEach((face, i) => {
+        if (face.motion !== 'rolling') return;
+        face.value = 1 + (tick * 7 + i * 9) % 20;
+        const node = root.querySelector(`[data-die="${i}"] .tw-face`);
+        if (node) node.textContent = String(face.value);
+      });
+    }, window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ? 250 : 75);
+    const active = () => S.dice === fx && S.view === 'room' && S.roomId === r.id;
+    const pause = ms => new Promise(resolve => setTimeout(resolve, ms * pace()));
+    let result;
+    try {
+      const response = await ask('start', { roomId:r.id, revision:r.state.revision });
+      result = response.room;
+      const st = result.state;
+      const rolls = r.state.players.map(p => st.orderRolls[st.players.findIndex(x => x.seat === p.seat)]);
+      for (let round = 0; active() && round < Math.max(...rolls.map(a => a.length)); round++) {
+        const indices = rolls.map((a,i) => a.length > round ? i : -1).filter(i => i >= 0);
+        if (round) {
+          fx.label = '동점! ' + indices.map(i => seatName(r, r.state.players[i].seat)).join(' · ') + ' 다시 굴리기';
+          fx.faces.forEach((f,i) => { f.motion = indices.includes(i) ? 'rolling' : ''; });
+          render();
+        }
+        await pause(880);
+        for (const i of indices) {
+          if (!active()) break;
+          const face = fx.faces[i];
+          face.motion = 'landed'; face.value = rolls[i][round];
+          const node = root.querySelector(`[data-die="${i}"]`);
+          if (node) { node.className = 'tw-die landed'; node.querySelector('.tw-face').textContent = String(face.value); }
+          await pause(190);
+        }
+        if (active()) await pause(480);
+      }
+    } catch (e) { if (active()) S.error = e.message; }
+    finally {
+      clearInterval(timer);
+      const here = active();
+      S.dice = null; S.busy = false;
+      if (here) {
+        const latest = fx.latest;
+        if (result || latest) setRoom((latest?.state?.revision ?? -1) > (result?.state?.revision ?? -1) ? latest : result);
+        render();
+      }
+    }
+  }
   function roomView() {
     const r = S.room;
     if (!r) return el('div', { style: 'padding:16px', class: 'm', text: '불러오는 중…' });
@@ -1542,8 +1642,8 @@ export function setup(ctx) {
     return el('div', { class: 'tw-game' }, [
       el('div', { class: 'tw-stage' }, [
         el('div', { class: 'tw-players' }, r.seats.map((s) => playerPill(r, s, vs))),
-        boardBox(r, size, vs),
-        r.status === 'open' && r.state?.orderRolls && !r.state.last ? null : eventLine(r, vs),
+        diceStage(r) ? diceTray(r) : boardBox(r, size, vs),
+        diceStage(r) || (r.status === 'open' && r.state?.orderRolls && !r.state.last) ? null : eventLine(r, vs),
         r.stake ? el('div', { class: 'm', style: 'max-width:100%;overflow-wrap:anywhere;text-align:center', text: stakeText(revealing() && r.status === 'open' ? { stake: r.stake } : r, r.status === 'closed') }) : null,
         actions(r),
       ]),
@@ -1741,12 +1841,16 @@ export function setup(ctx) {
   }
   function readyActions(r, box, disabled) {
     const st = r.state, method = st.orderMethod || 'd20';
+    if (method === 'd20') {
+      box.append(el('div', { class: 'm', style: 'text-align:center', text: '높은 숫자부터 시작해요. 동점인 쪽만 다시 굴려요.' }),
+        el('button', { class: 'tw-btn pri tw-next', text: S.dice ? '굴리는 중…' : '게임 시작 · D20 굴리기', disabled: diceLocked(r), onclick: () => rollDice(r) }));
+      return;
+    }
     const manual = method === 'manual';
     if (S.orderDraft?.id !== r.id) S.orderDraft = { id: r.id, picks: [] };
     const picks = S.orderDraft.picks;
     const hint = manual ? '먼저 할 순서대로 눌러 줘요. 다시 누르면 선택이 풀려요.' :
-      method === 'random' ? '게임을 시작하면 순서를 무작위로 섞어요.' :
-      '진영마다 20면체 주사위를 굴려요. 높은 수부터 시작하고 동점끼리만 다시 굴려요.';
+      '게임을 시작하면 순서를 무작위로 섞어요.';
     box.append(el('div', { class: 'm', style: 'text-align:center', text: '시작 전에는 자유롭게 대화해요. ' + hint }));
     if (manual) box.append(el('div', { class: 'tw-row', style: 'justify-content:center;flex-wrap:wrap' },
       st.players.map(({seat}) => {
@@ -1756,7 +1860,7 @@ export function setup(ctx) {
           onclick: () => { if (i < 0) picks.push(seat); else picks.splice(i, 1); render(); } });
       })));
     box.append(el('button', { class: 'tw-btn pri tw-next',
-      text: '게임 시작 · ' + (manual ? '순서 확정' : method === 'random' ? '무작위 배정' : 'D20 굴리기'),
+      text: '게임 시작 · ' + (manual ? '순서 확정' : '무작위 배정'),
       disabled: disabled || (manual && picks.length !== st.players.length),
       onclick: () => act('start', { roomId: r.id, revision: st.revision, ...(manual ? { picks: [...picks] } : {}) }) }));
   }
@@ -1767,7 +1871,7 @@ export function setup(ctx) {
       const cur = r.seats.find((s) => s.id === actorId(st));
       const busyAI = r.running || !!r.thinking;
       const mineNow = r.myTurn && (st.phase === 'throw' || st.phase === 'move');
-      if (st.orderRolls && !st.last) {
+      if (st.orderRolls && !st.last && !diceStage(r)) {
         const order = st.players.map((p, i) => seatName(r, p.seat) + (st.orderRolls[i].length ? ` (${st.orderRolls[i].join('·')})` : '')).join(' → ');
         box.append(el('div', { class: 'tw-res', text: (st.orderMethod ? ORDER_METHODS[st.orderMethod] + ' · ' : '') + cur.name + ' 선공' }),
           el('div', { class: 'm', style: 'text-align:center;overflow-wrap:anywhere', text: order }));
@@ -1803,12 +1907,12 @@ export function setup(ctx) {
     if (r.status !== 'open') return null;
     return el('div', { class: 'tw-compose' }, [
       el('input', { 'data-k': 'chat', placeholder: '테이블에 한마디 (「다음」이라고 하면 진행)', value: S.draft, oninput: (e) => { S.draft = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) sendChat(r); } }),
-      el('button', { class: 'tw-send', title: '말하기', 'aria-label': '말하기', text: S.talking ? '…' : '➤', disabled: !!S.talking, onclick: () => sendChat(r) }),
+      el('button', { class: 'tw-send', title: '말하기', 'aria-label': '말하기', text: S.talking ? '…' : '➤', disabled: !!S.talking || !!S.dice, onclick: () => sendChat(r) }),
     ]);
   }
   const sendChat = async (r) => {
     const t = S.draft.trim();
-    if (!t || S.talking) return;
+    if (!t || S.talking || S.dice) return;
     S.draft = ''; S.tab = 'talk'; S.talking = true; S.error = ''; render();
     try { const x = await ask('chat', { roomId: r.id, text: t }, 180000); if (x.room) setRoom(x.room); } catch (e) { S.error = e.message; }
     S.talking = false; render();
