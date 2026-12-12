@@ -152,6 +152,16 @@ width:100%;height:100%;display:flex;flex-direction:column;background:var(--tw-bg
 .tw-pawns{position:absolute;inset:0;display:flex;justify-content:center;align-content:center;flex-wrap:wrap;pointer-events:none}
 .tw-pawns span{display:flex;width:47%;aspect-ratio:1;padding:2px;border-radius:50%;box-shadow:0 1px 3px #47332266}
 .tw-pawns span:only-child{width:88%}
+.tw-lot.owned{--strip:clamp(12px,2.65cqw,18px)}
+.tw-lot.owned>img{position:absolute;bottom:0;height:calc(100% - var(--strip));object-fit:contain}
+.tw-lot .tw-owner{position:absolute;inset:0 0 auto;background:color-mix(in srgb,var(--owner) 52%,white);color:#1e1821;font-size:clamp(10px,2cqw,13px);font-weight:900;line-height:var(--strip);white-space:nowrap;text-overflow:ellipsis;overflow:hidden;z-index:1;border-bottom:1px solid var(--owner)}
+.tw-lot.owned .tw-pawns{top:var(--strip);justify-content:flex-end;align-content:flex-end}
+.tw-lot.owned .tw-pawns span{width:32%;padding:1px}
+.tw-lot.owned .tw-pawns span:only-child{width:56%;padding:1px}
+.tw-lot.owned:has(.tw-pawns span:only-child)>img{width:64%;left:0}
+.tw-lot.owned:has(.tw-pawns span:nth-child(4)) .tw-pawns span{width:26%}
+.tw-jumper.owned{align-items:end;justify-items:end}
+.tw-jumper.owned img{width:54%;height:auto;aspect-ratio:1;border-width:2px}
 .tw-pawns img{border-radius:50%!important;object-fit:cover!important}
 .tw-center{grid-area:2/2/9/9;display:flex;padding:2cqw;overflow:auto;border-radius:2cqw;color:#462814;background:linear-gradient(#b7edff,#fff5d4 33%,#b3eba7);font-size:clamp(12px,2.7cqw,18px);word-break:keep-all}
 .tw-center>div{background:#fff9eaf5;border:2px solid #84543b;border-radius:4cqw;padding:2cqw;margin:auto;width:100%;display:grid;gap:1.3cqw;box-shadow:0 5px 0 #7e572444}
@@ -421,7 +431,7 @@ export function setup(ctx) {
         render();
         for(const pos of path){
           fx.step++;
-          paintEstateStep(root,fx,r.state.tiles);
+          paintEstateStep(root,fx,before.tiles);
           if(!await wait(pos===0?ESTATE_MS.crossing:ESTATE_MS.step,my))return false;
         }
         fx.arrived=true;
@@ -898,6 +908,7 @@ export function setup(ctx) {
     const [y,x]=estateCell(pos);
     const [py,px]=estateCell(fx.path[fx.step-2]??fx.from);
     pawn.style.gridArea=y+'/'+x;
+    pawn.classList.toggle('owned',!!tiles[pos].owner);
     grid.querySelectorAll('.tw-lot').forEach((lot,i)=>{
       lot.classList.toggle('trail',fx.step>0&&fx.path.slice(0,fx.step).includes(i));
       lot.classList.toggle('active',i===pos);
@@ -973,15 +984,16 @@ export function setup(ctx) {
     const s=r.state, p=s.players[s.turn], here=s.tiles[p.pos], me=s.players.find(q=>q.seat==='me');
     const symbol={'출발 광장':'🏁','낮잠 섬':'🏝️','야시장':'🏮','건축제':'🔨','점술소':'🔮','선물 상자':'🎁'};
     const colors=['#ff99b6','#71bcff','#aa89ff','#78d48a','#efb548','#ff866a','#33c7bc','#9eaaff'];
-    const tileInfo=t=>[t.name,t.base?(t.owner?seatName(r,t.owner)+' · '+['빈터','가게','랜드마크'][t.level]+' · 통행료 '+estateRent(s,t)+'만':'매입 '+estatePrice(s,t)+'만'):'',
-      ...s.players.filter(q=>!q.out&&q.pos===t.i).map(q=>seatName(r,q.seat))].filter(Boolean).join(' · ');
-    const focus=el('div',{class:'tw-land-info',text:'칸을 눌러 가격과 소유자를 확인해요.'});
+    const tileInfo=t=>[t.name,t.base?(t.owner?seatName(r,t.owner)+' 소유 · '+['빈터','가게','랜드마크'][t.level]+' · 통행료 '+estateRent(s,t)+'만':'매입 '+estatePrice(s,t)+'만'):'',
+      ...s.players.filter(q=>!q.out&&q.pos===t.i).map(q=>seatName(r,q.seat)+' 위치')].filter(Boolean).join(' · ');
+    const focus=el('div',{class:'tw-land-info',text:!me.out&&s.tiles[me.pos].owner?tileInfo(s.tiles[me.pos]):'칸을 눌러 가격과 소유자를 확인해요.'});
     const track=s.tiles.map(t=>{
       const i=t.i,[row,col]=estateCell(i);
       const owner=r.seats.find(a=>a.id===t.owner);
-      return el('button',{class:'tw-lot'+(p.pos===i?' active':'')+(S.fx?.lots?.includes(i)?' changed':''),title:tileInfo(t),'aria-label':tileInfo(t),
-        style:'grid-area:'+row+'/'+col+';border-bottom:4px solid '+(colors[t.group]||'#cfad77')+';'+(owner?'box-shadow:inset 0 0 0 3px '+owner.color:''),
+      return el('button',{class:'tw-lot'+(owner?' owned':'')+(p.pos===i?' active':'')+(S.fx?.lots?.includes(i)?' changed':''),title:tileInfo(t),'aria-label':tileInfo(t),
+        style:'grid-area:'+row+'/'+col+';border-bottom:4px solid '+(colors[t.group]||'#cfad77')+';'+(owner?'--owner:'+owner.color+';box-shadow:inset 0 0 0 2px var(--owner)':''),
         onclick:()=>{focus.textContent=tileInfo(t);}},[
+        owner?el('span',{class:'tw-owner',text:owner.name}):null,
         t.base?plotPic(t):symbol[t.name],
         el('span',{class:'tw-pawns'},r.seats.map((q,k)=>!(fx?.walking&&fx.seat===q.id)&&s.players.some(v=>v.seat===q.id&&!v.out&&v.pos===i)?
           el('span',{title:q.name,style:'background:'+q.color},[estatePic(40+k,q.name)]):null))
@@ -1036,6 +1048,8 @@ export function setup(ctx) {
     }else if(!s.last){
       body.push(txt('🌳 🏡 🌷','font-size:2em'),txt('타로와 함께하는 마을 여행'));
     }
+    if(s.phase==='pass')body.push(txt(here.name+' · '+seatName(r,here.owner)+' 소유','font-weight:900'),
+      txt(['빈터','가게','랜드마크'][here.level]+' · 통행료 '+s.price+'만'));
     if(s.phase==='take'||s.phase==='defend'&&s.deal?.card===4){
       const plot=s.tiles[s.deal.tile];
       body.push(txt(seatName(r,plot.owner)+' 소유 '+plot.name+' · '+s.deal.amount+'만에 '+seatName(r,p.seat)+' 인수 제안'));
@@ -1044,7 +1058,7 @@ export function setup(ctx) {
     const payments=recent?.ev?.estate?.revision===s.revision?recent.ev.scenes?.filter(x=>x.amount!=null):null;
     if(payments?.length&&!s.last?.text?.includes('파산')){
       for(const payment of payments)body.push(receipt(r,payment,false));
-    }else if(s.last)body.push(txt((s.phase==='roll'?'직전 기록 · ':'')+s.last.text,'overflow-wrap:anywhere;'+(s.phase==='roll'?'font-size:.86em;color:#785743':'')));
+    }else if(s.last&&s.phase!=='pass')body.push(txt((s.phase==='roll'?'직전 기록 · ':'')+s.last.text,'overflow-wrap:anywhere;'+(s.phase==='roll'?'font-size:.86em;color:#785743':'')));
     if(s.phase==='reroll'){
       const next=s.tiles[(p.pos+s.sum)%32];body.push(txt('예상 도착 · '+tileInfo(next)));
     }

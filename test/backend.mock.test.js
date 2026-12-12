@@ -834,6 +834,7 @@ for(const talk of ['off','normal'])test('땅따먹기 '+talk+' · 개인전 준�
   assert.equal(room.state.tiles[1].name,'나루 1');
   await assert.rejects(f.ask('throw',{roomId}));
   await assert.rejects(f.ask('estate',{roomId,optId:'roll',revision:0}));
+  const plotsByRevision=new Map();
   for(let i=0;room.state.phase!=='over';i++){
     assert.ok(i<150);
     assert.equal(room.state.deck,undefined);
@@ -841,6 +842,15 @@ for(const talk of ['off','normal'])test('땅따먹기 '+talk+' · 개인전 준�
     assert.ok(room.myTurn&&room.options.length);
     await f.ask('estate',{roomId,revision:room.state.revision,optId:room.options[0].id});
     room=await waitIdle(f.ask,roomId);
+    const frames=room.log.map(l=>l.ev?.estate).filter(Boolean);
+    for(const frame of frames){
+      const plots=JSON.stringify(frame.plots);
+      if(plotsByRevision.has(frame.revision))assert.equal(plots,plotsByRevision.get(frame.revision));
+      else plotsByRevision.set(frame.revision,plots);
+    }
+    const last=frames.at(-1);
+    assert.equal(last.revision,room.state.revision);
+    assert.deepEqual(last.plots,Object.fromEntries(room.state.tiles.filter(t=>t.owner).map(t=>[t.i,[t.owner,t.level]])));
   }
   assert.ok(room.state.winners.length);
   assert.match(room.statusLine,/승리/);
