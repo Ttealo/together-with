@@ -174,7 +174,7 @@ export function yutPath(from, v) {
   return e >= 0 ? out.slice(0, e + 1) : out;
 }
 // 윷 고정 규칙(엔진이 그대로 돌리는 것). 모델에게 [고정 규칙]으로 들어간다.
-const SOLO_RULE = '팀 없이 각자 한다(각자전). 게임 시작 시 선공용 윷으로 순서를 정한다. 선공용 결과는 이동에 쓰지 않는다.';
+const SOLO_RULE = '팀 없이 각자 한다(각자전). 게임 시작 시 엔진이 확정한 순서대로 진행한다.';
 export const YUT_RULES = [
   '던지기 결과는 엔진이 정한다: 도=1칸, 개=2칸, 걸=3칸, 윷=4칸(한 번 더 던짐), 모=5칸(한 번 더 던짐), 빽도=1칸 뒤로.',
   '상대 말이 있는 칸에 멈추면 그 말을 잡아 대기로 돌려보내고, 잡은 사람은 한 번 더 던진다.',
@@ -280,6 +280,18 @@ export function stakeText(room, finished = false) {
   return `남은 약속 · ${others} → ${beneficiaries} · ${stake.kind === 'each' ? '각자 한 번' : '함께 한 번'} ${term}`;
 }
 
+export const ORDER_METHODS = { d20: '20면체 주사위', random: '무작위', manual: '직접 지정' };
+
+export function decideOrder(players, method, picks, rand) {
+  if (method === 'd20') return rollOrder(players, rand);
+  if (method === 'random') return shuffleSeats(players, rand).map(player => ({ player, rolls: [] }));
+  if (method !== 'manual') throw new Error('선공 방식을 확인해 주세요.');
+  const bySeat = new Map(players.map(p => [p.seat, p]));
+  if (!Array.isArray(picks) || picks.length !== players.length || new Set(picks).size !== players.length ||
+      !picks.every(id => bySeat.has(id))) throw new Error('모든 진영을 한 번씩 순서대로 선택해 주세요.');
+  return picks.map(id => ({ player: bySeat.get(id), rolls: [] }));
+}
+
 // 선공전은 본판과 별개다. 동점 묶음 안에서만 다시 던진다.
 export function rollOrder(players, rand) {
   const rank = (group, depth) => {
@@ -287,8 +299,8 @@ export function rollOrder(players, rand) {
     if (depth === 16) return shuffleSeats(group, rand);
     const buckets = new Map();
     for (const entry of group) {
-      const { n, v } = throwSticks(rand);
-      entry.rolls.push(n);
+      const v = 1 + Math.floor(rand() * 20);
+      entry.rolls.push(v);
       if (!buckets.has(v)) buckets.set(v, []);
       buckets.get(v).push(entry);
     }
@@ -1485,11 +1497,17 @@ export function setup(ctx) {
         ` ${c.name}`, c.from === 'story' ? el('span', { class: 'm', text: ' (스토리그룹)' }) : null,
       ]))) : el('div', { class: 'm', text: '이 채팅에 캐릭터가 없어요.' }),
       formation(f, st, groupError),
+      el('div', { class: 'tw-h', text: '선공 결정' }),
+      el('div', { class: 'tw-seg', style: 'max-width:100%;flex-wrap:wrap' }, Object.entries(ORDER_METHODS).map(([method, label]) =>
+        el('button', { class: (f.orderMethod || 'd20') === method ? 'on' : '', text: label,
+          onclick: () => { f.orderMethod = method; render(); } }))),
+      el('div', { class: 'm', text: f.orderMethod === 'manual' ? '방에 들어간 뒤 원하는 순서대로 선택해요.' :
+        f.orderMethod === 'random' ? '시작할 때 순서를 무작위로 섞어요.' : '높은 숫자부터 시작해요. 동점인 쪽만 다시 굴려요.' }),
       f.game === 'yut' ? el('div', { class: 'tw-f', style: 'max-width:240px;margin-top:10px' }, [el('label', { text: f.mode && f.mode !== 'solo' ? '진영당 말 수' : '말 수' }), el('select', { onchange: (e) => { f.pieces = Number(e.target.value); } }, [1, 2, 3, 4].map((n) => el('option', { value: n, selected: f.pieces === n, text: `${n}개씩` })))]) : null,
       wagerForm(f),
       el('div', { class: 'tw-f', style: 'max-width:360px' }, [el('label', { text: '방 이름(비우면 게임 이름)' }), el('input', { value: f.title, oninput: (e) => { f.title = e.target.value; } })]),
       el('div', { class: 'tw-row' }, [
-        el('button', { class: 'tw-btn pri', text: S.busy ? '여는 중…' : '방 열기', disabled: S.busy || !!groupError || f.seats.length < g.min - 1, onclick: () => act('open', { chatId: S.chatId, game: f.game, seats: f.seats, mode: f.mode || 'solo', groups: f.groups || [], stake: f.stake || null, pieces: f.pieces, title: f.title }, (r) => { S.roomId = r.room.id; S.view = 'room'; refresh(); }) }),
+        el('button', { class: 'tw-btn pri', text: S.busy ? '여는 중…' : '방 열기', disabled: S.busy || !!groupError || f.seats.length < g.min - 1, onclick: () => act('open', { chatId: S.chatId, game: f.game, orderMethod: f.orderMethod || 'd20', seats: f.seats, mode: f.mode || 'solo', groups: f.groups || [], stake: f.stake || null, pieces: f.pieces, title: f.title }, (r) => { S.roomId = r.room.id; S.view = 'room'; refresh(); }) }),
         el('button', { class: 'tw-btn', text: '취소', onclick: () => { S.view = 'lobby'; render(); } }),
       ]),
     ]);
@@ -1721,6 +1739,27 @@ export function setup(ctx) {
     }
     return svg;
   }
+  function readyActions(r, box, disabled) {
+    const st = r.state, method = st.orderMethod || 'd20';
+    const manual = method === 'manual';
+    if (S.orderDraft?.id !== r.id) S.orderDraft = { id: r.id, picks: [] };
+    const picks = S.orderDraft.picks;
+    const hint = manual ? '먼저 할 순서대로 눌러 줘요. 다시 누르면 선택이 풀려요.' :
+      method === 'random' ? '게임을 시작하면 순서를 무작위로 섞어요.' :
+      '진영마다 20면체 주사위를 굴려요. 높은 수부터 시작하고 동점끼리만 다시 굴려요.';
+    box.append(el('div', { class: 'm', style: 'text-align:center', text: '시작 전에는 자유롭게 대화해요. ' + hint }));
+    if (manual) box.append(el('div', { class: 'tw-row', style: 'justify-content:center;flex-wrap:wrap' },
+      st.players.map(({seat}) => {
+        const i = picks.indexOf(seat);
+        return el('button', { class: 'tw-btn' + (i >= 0 ? ' on' : ''), disabled: S.busy,
+          text: (i >= 0 ? `${i + 1}번 · ` : '') + seatName(r, seat),
+          onclick: () => { if (i < 0) picks.push(seat); else picks.splice(i, 1); render(); } });
+      })));
+    box.append(el('button', { class: 'tw-btn pri tw-next',
+      text: '게임 시작 · ' + (manual ? '순서 확정' : method === 'random' ? '무작위 배정' : 'D20 굴리기'),
+      disabled: disabled || (manual && picks.length !== st.players.length),
+      onclick: () => act('start', { roomId: r.id, revision: st.revision, ...(manual ? { picks: [...picks] } : {}) }) }));
+  }
   function actions(r) {
     const st = r.state;
     const box = el('div', { class: 'tw-act' });
@@ -1729,13 +1768,11 @@ export function setup(ctx) {
       const busyAI = r.running || !!r.thinking;
       const mineNow = r.myTurn && (st.phase === 'throw' || st.phase === 'move');
       if (st.orderRolls && !st.last) {
-        const order = st.players.map((p, i) => `${seatName(r, p.seat)} (${st.orderRolls[i].join('·')})`).join(' → ');
-        box.append(el('div', { class: 'tw-res', text: `${cur.name} 선공` }),
+        const order = st.players.map((p, i) => seatName(r, p.seat) + (st.orderRolls[i].length ? ` (${st.orderRolls[i].join('·')})` : '')).join(' → ');
+        box.append(el('div', { class: 'tw-res', text: (st.orderMethod ? ORDER_METHODS[st.orderMethod] + ' · ' : '') + cur.name + ' 선공' }),
           el('div', { class: 'm', style: 'text-align:center;overflow-wrap:anywhere', text: order }));
       }
-      if (st.phase === 'ready') box.append(
-        el('div', { class: 'm', style: 'text-align:center', text: '시작 전에 자유롭게 대화해요. 시작을 누르면 윷으로 순서를 정하고, 동점인 쪽만 다시 던져요.' }),
-        el('button', { class: 'tw-btn pri tw-next', text: '게임 시작 · 선공 정하기', disabled: S.busy || busyAI || revealing(), onclick: () => act('start', { roomId: r.id, revision: st.revision }) }));
+      if (st.phase === 'ready') readyActions(r, box, S.busy || busyAI || revealing());
       else if (revealing() && (gameAhead() || !mineNow)) box.append(el('button', { class: 'tw-btn', text: '⏩ 빨리 보기', onclick: skipAll }));
       else if (st.phase === 'over') box.append(el('div', { class: 'tw-res', text: `${seatName(r, st.players[st.winner].seat)} 승리! 「마무리」로 기억을 남겨요.` }));
       else if (r.myTurn && st.phase === 'throw') box.append(el('button', { class: 'tw-btn pri tw-next', text: S.busy ? '…' : '🎲 윷 던지기', disabled: S.busy, onclick: () => act('throw', { roomId: r.id, revision: st.revision ?? 0 }) }));

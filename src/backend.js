@@ -1,6 +1,6 @@
 import {
   clampInt, str, rid, cut, SEAT_COLORS, GAMES, MEMORY_MODES, storyNow, relOf, storyCastOf, fmtLabel, fmtHM, fmtSpan,
-  optionBrief, rollOrder, newYut, yutOptions, optionLabel, castCard, isCnModel, cleanPresetPick, usableBlock, presetText, traceText, applyThrow, applyMove, yutAuto, yutBoardText, yutEventText, throwSticks, nodeName, actRepeats, nickOf, yutStanding, freshFlow, sayHabits, toGo,
+  optionBrief, ORDER_METHODS, decideOrder, newYut, yutOptions, optionLabel, castCard, isCnModel, cleanPresetPick, usableBlock, presetText, traceText, applyThrow, applyMove, yutAuto, yutBoardText, yutEventText, throwSticks, nodeName, actRepeats, nickOf, yutStanding, freshFlow, sayHabits, toGo,
   cleanTracker, trackersFromText, trackersToText, visibleTrackers, cleanSeat, cleanMemory, logPush, seatName, logLine,
   buildInjection, buildTableMessages, parseBeats, buildFlowMessages, buildCloseMessages, parseLoose,
   cleanStake, stakeText, formSides, actorId, sideMembers, yutRules, modeName, rulesBlock, rulesFromText, rulesToText, cleanRule, beatFits, numsIn, PROCEED_RE, PURE_PROCEED_RE,
@@ -554,7 +554,7 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
       }
       return { room: publicRoom(room, user) };
     },
-    async open({ chatId, game = 'yut', seats = [], pieces = 4, title = '', mode = 'solo', groups = [], stake = null }, user) {
+    async open({ chatId, game = 'yut', seats = [], pieces = 4, title = '', mode = 'solo', groups = [], stake = null, orderMethod = 'd20' }, user) {
       if (!GAMES[game]?.ready) throw new Error('아직 준비 중인 게임이에요.');
       if (!validChat(chatId)) throw new Error('채팅을 연 뒤에 방을 열 수 있어요.');
       const chat = await api.chats.get(chatId, user);
@@ -568,30 +568,32 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
       if (picked.length + 1 < g.min) throw new Error(`${g.name}은(는) 최소 ${g.min}명이에요. 같이 할 사람을 골라 주세요.`);
       if (picked.length + 1 > g.max) throw new Error(`${g.name}은(는) 최대 ${g.max}명이에요.`);
       const seatList = [cleanSeat({ id: 'me', name: nickOf(persona) || persona?.name || '나', personaId: persona?.id || '', me: true, color: SEAT_COLORS[0] }, 0), ...picked.map((c, i) => cleanSeat({ id: `s${i + 1}`, name: c.name, characterId: c.characterId, color: SEAT_COLORS[(i + 1) % SEAT_COLORS.length] }, i + 1))];
+      if (typeof orderMethod !== 'string' || !Object.hasOwn(ORDER_METHODS, orderMethod)) throw new Error('선공 방식을 확인해 주세요.');
       const sides = formSides(seatList, mode, groups);
       if (mode !== 'solo') sides.forEach((side, i) => {
         for (const id of side.members) seatList.find(s => s.id === id).color = SEAT_COLORS[i];
       });
       const now = storyNow(await chatMessages(chatId));
       const room = cleanRoom({ id: rid('r'), game, stake, title: str(title, 80) || `${g.name}`, originChatId: chatId, originChatName: chat.name || '', seats: seatList, story: { startAt: now.time, place: now.place } });
-      room.state = { ...newYut(sides, pieces, mode), phase: 'ready' };
+      room.state = { ...newYut(sides, pieces, mode), orderMethod, phase: 'ready' };
       logPush(room, { kind: 'sys', text: `${room.title} 준비 중 — ${modeName(room.state)} · ${nameList(room).join(' / ')}, 말 ${room.state.pieces}개씩${now.place ? ` · ${now.place}` : ''}` });
       if (room.stake) logPush(room, { kind: 'sys', text: stakeText(room) });
       await serial(`room:${user}:${room.id}`, () => saveRoom(room, user));
       return { room: publicRoom(room, user) };
     },
-    async start({ roomId, revision }, user) {
+    async start({ roomId, revision, picks }, user) {
       const room = await withRoom(roomId, user, async room => {
         const st = room.state;
         if (room.status !== 'open' || st?.phase !== 'ready') throw new Error('준비 중인 방에서만 시작할 수 있어요.');
         checkRevision(st, revision);
-        const order = rollOrder(st.players, secureRand);
+        st.orderMethod ??= 'd20';
+        const order = decideOrder(st.players, st.orderMethod, picks, secureRand);
         st.players = order.map(e => e.player);
         st.orderRolls = order.map(e => e.rolls);
         st.phase = 'throw';
         st.revision++;
-        const summary = nameList(room).map((name, i) => name + '(' + st.orderRolls[i].join('·') + ')').join(' → ');
-        logPush(room, { kind: 'sys', text: `선공 결정 · ${summary} — ${curSeat(room).name}부터 시작` });
+        const summary = nameList(room).map((name, i) => st.orderRolls[i].length ? name + '(' + st.orderRolls[i].join('·') + ')' : name).join(' → ');
+        logPush(room, { kind: 'sys', text: `선공 결정 · ${ORDER_METHODS[st.orderMethod]} · ${summary} — ${curSeat(room).name}부터 시작` });
         await saveRoom(room, user);
         push(user, roomId);
         return room;

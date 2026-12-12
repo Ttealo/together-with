@@ -174,7 +174,7 @@ export function yutPath(from, v) {
   return e >= 0 ? out.slice(0, e + 1) : out;
 }
 // 윷 고정 규칙(엔진이 그대로 돌리는 것). 모델에게 [고정 규칙]으로 들어간다.
-const SOLO_RULE = '팀 없이 각자 한다(각자전). 게임 시작 시 선공용 윷으로 순서를 정한다. 선공용 결과는 이동에 쓰지 않는다.';
+const SOLO_RULE = '팀 없이 각자 한다(각자전). 게임 시작 시 엔진이 확정한 순서대로 진행한다.';
 export const YUT_RULES = [
   '던지기 결과는 엔진이 정한다: 도=1칸, 개=2칸, 걸=3칸, 윷=4칸(한 번 더 던짐), 모=5칸(한 번 더 던짐), 빽도=1칸 뒤로.',
   '상대 말이 있는 칸에 멈추면 그 말을 잡아 대기로 돌려보내고, 잡은 사람은 한 번 더 던진다.',
@@ -280,6 +280,18 @@ export function stakeText(room, finished = false) {
   return `남은 약속 · ${others} → ${beneficiaries} · ${stake.kind === 'each' ? '각자 한 번' : '함께 한 번'} ${term}`;
 }
 
+export const ORDER_METHODS = { d20: '20면체 주사위', random: '무작위', manual: '직접 지정' };
+
+export function decideOrder(players, method, picks, rand) {
+  if (method === 'd20') return rollOrder(players, rand);
+  if (method === 'random') return shuffleSeats(players, rand).map(player => ({ player, rolls: [] }));
+  if (method !== 'manual') throw new Error('선공 방식을 확인해 주세요.');
+  const bySeat = new Map(players.map(p => [p.seat, p]));
+  if (!Array.isArray(picks) || picks.length !== players.length || new Set(picks).size !== players.length ||
+      !picks.every(id => bySeat.has(id))) throw new Error('모든 진영을 한 번씩 순서대로 선택해 주세요.');
+  return picks.map(id => ({ player: bySeat.get(id), rolls: [] }));
+}
+
 // 선공전은 본판과 별개다. 동점 묶음 안에서만 다시 던진다.
 export function rollOrder(players, rand) {
   const rank = (group, depth) => {
@@ -287,8 +299,8 @@ export function rollOrder(players, rand) {
     if (depth === 16) return shuffleSeats(group, rand);
     const buckets = new Map();
     for (const entry of group) {
-      const { n, v } = throwSticks(rand);
-      entry.rolls.push(n);
+      const v = 1 + Math.floor(rand() * 20);
+      entry.rolls.push(v);
       if (!buckets.has(v)) buckets.set(v, []);
       buckets.get(v).push(entry);
     }
@@ -1529,7 +1541,7 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
       }
       return { room: publicRoom(room, user) };
     },
-    async open({ chatId, game = 'yut', seats = [], pieces = 4, title = '', mode = 'solo', groups = [], stake = null }, user) {
+    async open({ chatId, game = 'yut', seats = [], pieces = 4, title = '', mode = 'solo', groups = [], stake = null, orderMethod = 'd20' }, user) {
       if (!GAMES[game]?.ready) throw new Error('아직 준비 중인 게임이에요.');
       if (!validChat(chatId)) throw new Error('채팅을 연 뒤에 방을 열 수 있어요.');
       const chat = await api.chats.get(chatId, user);
@@ -1543,30 +1555,32 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
       if (picked.length + 1 < g.min) throw new Error(`${g.name}은(는) 최소 ${g.min}명이에요. 같이 할 사람을 골라 주세요.`);
       if (picked.length + 1 > g.max) throw new Error(`${g.name}은(는) 최대 ${g.max}명이에요.`);
       const seatList = [cleanSeat({ id: 'me', name: nickOf(persona) || persona?.name || '나', personaId: persona?.id || '', me: true, color: SEAT_COLORS[0] }, 0), ...picked.map((c, i) => cleanSeat({ id: `s${i + 1}`, name: c.name, characterId: c.characterId, color: SEAT_COLORS[(i + 1) % SEAT_COLORS.length] }, i + 1))];
+      if (typeof orderMethod !== 'string' || !Object.hasOwn(ORDER_METHODS, orderMethod)) throw new Error('선공 방식을 확인해 주세요.');
       const sides = formSides(seatList, mode, groups);
       if (mode !== 'solo') sides.forEach((side, i) => {
         for (const id of side.members) seatList.find(s => s.id === id).color = SEAT_COLORS[i];
       });
       const now = storyNow(await chatMessages(chatId));
       const room = cleanRoom({ id: rid('r'), game, stake, title: str(title, 80) || `${g.name}`, originChatId: chatId, originChatName: chat.name || '', seats: seatList, story: { startAt: now.time, place: now.place } });
-      room.state = { ...newYut(sides, pieces, mode), phase: 'ready' };
+      room.state = { ...newYut(sides, pieces, mode), orderMethod, phase: 'ready' };
       logPush(room, { kind: 'sys', text: `${room.title} 준비 중 — ${modeName(room.state)} · ${nameList(room).join(' / ')}, 말 ${room.state.pieces}개씩${now.place ? ` · ${now.place}` : ''}` });
       if (room.stake) logPush(room, { kind: 'sys', text: stakeText(room) });
       await serial(`room:${user}:${room.id}`, () => saveRoom(room, user));
       return { room: publicRoom(room, user) };
     },
-    async start({ roomId, revision }, user) {
+    async start({ roomId, revision, picks }, user) {
       const room = await withRoom(roomId, user, async room => {
         const st = room.state;
         if (room.status !== 'open' || st?.phase !== 'ready') throw new Error('준비 중인 방에서만 시작할 수 있어요.');
         checkRevision(st, revision);
-        const order = rollOrder(st.players, secureRand);
+        st.orderMethod ??= 'd20';
+        const order = decideOrder(st.players, st.orderMethod, picks, secureRand);
         st.players = order.map(e => e.player);
         st.orderRolls = order.map(e => e.rolls);
         st.phase = 'throw';
         st.revision++;
-        const summary = nameList(room).map((name, i) => name + '(' + st.orderRolls[i].join('·') + ')').join(' → ');
-        logPush(room, { kind: 'sys', text: `선공 결정 · ${summary} — ${curSeat(room).name}부터 시작` });
+        const summary = nameList(room).map((name, i) => st.orderRolls[i].length ? name + '(' + st.orderRolls[i].join('·') + ')' : name).join(' → ');
+        logPush(room, { kind: 'sys', text: `선공 결정 · ${ORDER_METHODS[st.orderMethod]} · ${summary} — ${curSeat(room).name}부터 시작` });
         await saveRoom(room, user);
         push(user, roomId);
         return room;

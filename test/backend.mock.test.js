@@ -536,10 +536,10 @@ test('준비 대화·재입장·진행 요청은 선공과 본판을 시작하�
 });
 
 test('선공전은 동점 진영만 재투척하고 원래 팀을 유지한다', () => {
-  const bits = [...'11001100111010000000'];
-  const order = rollOrder(['A','B','C'], () => bits.shift() === '1' ? 0 : 1);
+  const bits = [0.5, 0.5, 0.999, 0, 0.999];
+  const order = rollOrder(['A','B','C'], () => bits.shift());
   assert.deepEqual(order.map(x => x.player), ['C','B','A']);
-  assert.deepEqual(order.map(x => x.rolls), [['걸'],['개','모'],['개','빽도']]);
+  assert.deepEqual(order.map(x => x.rolls), [[20],[11,20],[11,1]]);
   assert.equal(bits.length, 0);
 });
 
@@ -576,4 +576,31 @@ test('열린 방 목록이 낡아도 마무리된 방은 삭제하지 않는다'
   await f.ask('close', {roomId:room.id});
   await assert.rejects(f.ask('deleteRoom', {roomId:room.id, expectedStatus:'open'}), /상태/);
   assert.equal((await f.ask('room', {roomId:room.id})).room.status, 'closed');
+});
+
+test('직접 지정은 혼합전 진영 단위로 검증하고 팀 내부 순서를 유지한다', async () => {
+  const f = fakeHost();
+  start(f.api, {delay:0});
+  const args = {chatId:'chat1', seats:['tae','ha'], mode:'mixed', groups:['A','A','solo'], orderMethod:'manual'};
+  const roomId = (await f.ask('open', args)).room.id;
+  for (const picks of [undefined, ['teamA'], ['teamA','teamA'], ['me','s2']])
+    await assert.rejects(f.ask('start', {roomId,picks}), /모든 진영/);
+  const r = (await f.ask('start', {roomId,picks:['s2','teamA']})).room;
+  assert.deepEqual(r.state.players.map(p => p.seat), ['s2','teamA']);
+  assert.deepEqual(r.state.players[1].members, ['me','s1']);
+  assert.equal(actorId(r.state), 's2');
+  assert.equal(r.running, false);
+  assert.deepEqual(r.state.orderRolls, [[],[]]);
+});
+
+test('무작위는 주사위 없이 모든 참가자를 배정하고 잘못된 방식은 거부한다', async () => {
+  const f = fakeHost();
+  start(f.api, {delay:0});
+  const args = {chatId:'chat1', seats:['tae','ha']};
+  await assert.rejects(f.ask('open', {...args, orderMethod:'invalid'}), /선공 방식/);
+  const roomId = (await f.ask('open', {...args, orderMethod:'random'})).room.id;
+  const r = (await f.ask('start', {roomId})).room;
+  assert.deepEqual(r.state.players.map(p => p.seat).sort(), ['me','s1','s2']);
+  assert.deepEqual(r.state.orderRolls, [[],[],[]]);
+  assert.equal(r.state.last, null);
 });
