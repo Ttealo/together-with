@@ -3,7 +3,7 @@
 Lumiverse(Spindle) 확장 — 채팅 **밖에서 방을 열어** 내 페르소나가 캐릭터들과 같이 노는 확장.
 방을 닫고 마무리하면 그 놀이의 **기억 묶음**이 출처 채팅(본편)에 이어진다.
 
-설계: [PLAN.md](PLAN.md) · 엔진↔AI 핑퐁 지침: [ENGINE_AI_GUIDE.md](ENGINE_AI_GUIDE.md) · 저장소: https://github.com/Ttealo/together-with
+**이어받는 사람은 [AGENTS.md](AGENTS.md) → [인수인계.md](인수인계.md)부터.** 설계: [PLAN.md](PLAN.md) · 엔진↔AI 핑퐁 지침: [ENGINE_AI_GUIDE.md](ENGINE_AI_GUIDE.md) · 저장소: https://github.com/Ttealo/together-with
 
 ## 지금 되는 것 (1단계)
 
@@ -72,7 +72,7 @@ Lumiverse(Spindle) 확장 — 채팅 **밖에서 방을 열어** 내 페르소�
 ## 개발
 
 ```
-npm test        # 핵심·규칙·말투 시험 + 가짜 호스트 3 + 빌드 + 번들 점검
+npm test        # 핵심·규칙·말투·가짜 호스트 시험 43개 + 빌드 + 번들 점검
 npm run build   # src → dist
 ```
 화면 미리보기: 이 폴더에서 `python -m http.server 5179` → http://localhost:5179/test/preview.html (가짜 모델).
