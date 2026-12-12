@@ -879,6 +879,9 @@ test('땅따먹기 · 선택 실패 후 재호출은 같은 땅에서 한 번만
   await f.ask('retryAI',{roomId,issueId});
   room=await waitIdle(f.ask,roomId);
   assert.equal(room.state.players[0].cash,120);
+  const purchase=room.log.find(l=>l.ev?.decision?.phase==='buy').ev.decision;
+  assert.equal(purchase.selected,0);
+  assert.match(purchase.labels[0],/매입 20만 · 잔액 120만/);
   assert.equal(room.state.tiles[2].owner,'s1');
   assert.equal(room.log.filter(l=>l.text.includes('주사위 1 + 1')).length,1);
   assert.equal(room.log.filter(l=>l.why==='꽃길 선점').length,1);
@@ -917,4 +920,34 @@ test('땅따먹기 주사위 확인 · 기존 설정 자동, 수동 확인 유�
   assert.equal((await state()).estateDice,'auto');
   assert.equal((await state()).pace,'slow');
   assert.equal(f.calls.length,0);
+});
+
+test('땅따먹기 · 이름으로 재촉하면 한 번 진행하고 공유 타로 발언은 남기지 않는다',async t=>{
+  const f=fakeHost(),seq=[0,0,0,.2,0,0,0];
+  t.mock.method(globalThis.crypto,'getRandomValues',a=>a.fill(Math.floor((seq.shift()??0)*4294967296)));
+  start(f.api,{delay:0});
+  await f.ask('saveSettings',{settings:{talk:'less'}});
+  const {room:{id:roomId}}=await f.ask('open',{game:'estate',chatId:'chat1',seats:['tae'],orderMethod:'manual'});
+  await f.ask('start',{roomId,revision:0,picks:['s1','me']});
+  f.files.get('u1|rooms/'+roomId+'.json').state.last={text:'직전 차례'};
+  const bad='앞에서 다 뽑으셨으니까 남은 카드로 할게.';
+  let prompt='';
+  f.api.generate.quiet=async req=>{
+    const pick=req.messages[1].content.includes('left = 왼쪽 카드');
+    if(pick)prompt=req.messages[1].content;
+    return {content:JSON.stringify({proceed:false,choice:'left',why:pick?bad:'',beats:[{who:'태오',say:pick?bad:'바로 굴린다!'}]})};
+  };
+  await f.ask('chat',{roomId,text:'뭐야 태오 안 해?'});
+  let room;
+  for(let i=0;i<100;i++){
+    room=(await f.ask('room',{roomId})).room;
+    if(!room.running&&room.myTurn)break;
+    await new Promise(r=>setTimeout(r,5));
+  }
+  assert.ok(room.myTurn);
+  assert.match(prompt,/다른 사람|공유하지 않는다/);
+  assert.equal(room.log.filter(l=>l.ev?.motion?.roll).length,1);
+  assert.deepEqual(room.log.find(l=>l.ev?.decision).ev.decision,{phase:'tarot',seat:'s1',selected:0,labels:['왼쪽 카드','가운데 카드','오른쪽 카드']});
+  assert.ok(!JSON.stringify(room.log).includes(bad));
+  await assert.rejects(f.ask('nudge',{roomId,revision:1}));
 });

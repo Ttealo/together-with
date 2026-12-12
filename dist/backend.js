@@ -766,6 +766,20 @@ const RES_V = { 빽도: -1, 도: 1, 개: 2, 걸: 3, 윷: 4, 모: 5 };
 const SPOT_GOAL = { 뒷모: ['o10'], 방: ['c'], 지름길: ['o5', 'o10', 'c'], 모서리: ['o5', 'o10', 'o15'] };
 const IF_RES_RE = /(?<![가-힣])(빽도|도|개|걸|윷|모)\s*(?:만|이|가|라도|만\s*딱)?\s*(?:나오면|뜨면|나와도|던지면)[^.!?\n]{0,15}?(뒷모|지름길|방|모서리)/g;
 // 진행 요구로 읽을 말(「다음」 「던져」 「○○ 차례인데?」 …)
+// 판을 바꾸는 말은 현재 조작자를 향한 명시적인 진행 요청만 보완한다.
+export function estateCue(room,text){
+  const s=room.state;
+  if(room.game!=='estate'||s?.phase!=='roll'||s.players[s.turn].rest)return false;
+  const who=seatName(room,actorId(s));
+  const t=text.trim().replace(/[!?~.ㅋㅎ？！\s]+$/gu,'').replace(/^(?:뭐야|근데|자|어이|야)[,\s]+/u,'');
+  const addressed=t.startsWith(who);
+  const words=addressed?t.slice(who.length).replace(/^(?:님|야|아|씨|는|은)?[,\s]*/u,''):t;
+  return (addressed&&/^(?:왜\s*)?(?:아직\s*)?(?:주사위\s*)?안\s*(?:해|하냐|하세요|굴려|던져|하는 거야)$/.test(words))||
+    /^(?:이제\s*|빨리\s*)?(?:주사위(?:를)?\s*)?(?:굴려|던져|굴려줘|던져줘|굴리세요|던지세요|시작해|진행해)$/.test(words);
+}
+export function sharedTarotMistake(text){
+  return /(?:[123]\s*번|첫\s*번째|두\s*번째|세\s*번째|가운데|왼쪽|오른쪽).{0,12}(?:털어\s*갔|가져갔|뽑아\s*갔|가져가서|골라서|뽑았으?니|뽑으셨으니)|(?:앞에서|다들|이미).{0,10}(?:다\s*뽑|다\s*가져|뽑으셨으니)|(?:남은|남겨\s*둔|남아\s*있는|남겨\s*준)\s*(?:카드|한 장|[123]\s*번|걸로\s*(?:뽑|고르|할게)|거\s*(?:가지|가져|뽑|할|고르))|(?:카드|[123]번).{0,6}(?:밖에|만)\s*남/.test(text);
+}
 export const PROCEED_RE = /^\s*(다음|ㄱ+|고고|go\b|던져|던지자|빨리|진행|계속|넘겨|넘어가)|차례(인데|야|잖아|지|다)|(다음|계속)\s*(가|하|진행|ㄱ)/i;
 export const PURE_PROCEED_RE = /^\s*(다음|ㄱ+|고고|go|진행|계속|넘겨|빨리)\s*[!.?~ㄱ]*\s*$/i;
 
@@ -1040,7 +1054,7 @@ export function rosterNote(room) {
 }
 function recentRoles(room) {
   const events = room.log.filter(l => l.ev?.type === 'capture').slice(-3);
-  const spoken = room.log.filter(l => l.kind === 'say' || l.kind === 'chat').slice(-6);
+  const spoken = room.log.filter(l => l.kind === 'chat' || (l.kind === 'say' && (room.game!=='estate'||!sharedTarotMistake(l.text)))).slice(-6);
   const lines = events.map(l => `잡은 사람 ${seatName(room,l.seat)} → 잡힌 쪽 ${seatName(room,l.ev.victim)} (${nodeName(l.ev.to || l.ev.at)})`);
   for (const l of spoken) {
     const addressed = room.seats.filter(s => s.id !== l.seat && s.name && l.text.trim().startsWith(s.name)
@@ -1052,8 +1066,8 @@ function recentRoles(room) {
 export function buildTableMessages({ room, cast, me = '', meNote = '', rel = '', board = '', task, requestType = 'chat', recent = 24, trackers = [], maxBeats = 5, rules = '', korean = false, extra = '' }) {
   const names = cast.map((c) => c.seat.name);
   const vars = { me: me || '나', game: GAMES[room.game]?.name || room.game, names: names.join(', ') };
-  const sys = [PROMPTS.table, GUIDES.talk, ...(room.game === 'estate' ? ['땅따먹기 개인전. 판정은 엔진만 한다. 선택 요청이면 현재 선택자의 성격과 자산에 맞춰 제시된 id 하나만 choice로 고르고 확정 전에는 의도만 말한다. 미공개 타로와 주사위 결과는 모른다. 예언은 조건부이며 재굴림 후 최종값만 인정한다. 거래나 흥정 금지. 반응은 최근 확정 사건의 당사자를 구분하고 금액과 순위를 추측하지 않는다.'] : [GUIDES.play, GUIDES.facts]), extra, korean ? GUIDES.korean : ''].filter(Boolean).map((t) => fill(t, vars)).join('\n\n');
-  const log = room.log.slice(-recent).map((l) => logLine(room, l)).filter(Boolean);
+  const sys = [PROMPTS.table, GUIDES.talk, ...(room.game === 'estate' ? ['땅따먹기 개인전. 판정은 엔진만 한다. 선택 요청이면 현재 선택자의 성격과 자산에 맞춰 제시된 id 하나만 choice로 고르고 확정 전에는 의도만 말한다. 미공개 타로와 주사위 결과는 모른다. 점술소는 방문할 때마다 지금 방문자만을 위해 새로 섞어 펼친다. 다른 사람의 카드나 남은 자리를 이어받지 않는다. 이전 사람이 고른 위치도 자유롭게 선택할 수 있다. 기록에 다른 해석이 있어도 따라 하지 않는다. 번호를 중계하지 말고 개인적인 감이나 바람을 표현한다. 예언은 조건부이며 재굴림 후 최종값만 인정한다. 거래나 흥정 금지. 반응은 최근 확정 사건의 당사자를 구분하고 금액과 순위를 추측하지 않는다.'] : [GUIDES.play, GUIDES.facts]), extra, korean ? GUIDES.korean : ''].filter(Boolean).map((t) => fill(t, vars)).join('\n\n');
+  const log = room.log.slice(-recent).filter(l=>room.game!=='estate'||l.kind!=='say'||!sharedTarotMistake(l.text)).map((l) => logLine(room, l)).filter(Boolean);
   const NL = '\n';
   // 캐시용 순서만 맞춘다. 최신 카드·권한·기억의 조회를 생략하지 않는다.
   const people = cast.map(c => [`## ${c.seat.name}`, c.card].filter(Boolean).join(NL));
@@ -1161,7 +1175,7 @@ export const ESTATE_GUIDE = [
     '평가액은 기본가와 건설 원가의 합. 부족하면 평가액 60%로 팔고, 모두 팔아도 모자라면 파산해요. 거래와 협상은 없어요.']},
   {t:'특수 칸',lines:['낮잠 섬은 다음 한 차례 휴식, 야시장은 12만, 건축제는 무료 한 단계 건설(대상 없으면 10만).',
     '선물 상자와 시작 시 카드 한 장씩, 최대 세 장. 방어권은 불리한 타로, 패스권은 통행료, 탈출권은 휴식을 막아요. 운명 변경권은 두 주사위를 한 번 다시 굴려요.',
-    '점술소는 선택한 한 장만 공개해요. 예언은 다음 최종 굴림이나 도착 한 번만 적용해요. 마지막 라운드에 뽑은 예언은 10만으로 바뀌어요.']},
+    '점술소는 방문할 때마다 12종 중 서로 다른 세 장을 새로 펼쳐요. 방문자가 한 장을 고르면 나머지는 사라져요. 다른 사람의 선택은 영향을 주지 않아요. 예언은 다음 최종 굴림이나 도착 한 번만 적용해요. 마지막 라운드에 뽑은 예언은 10만으로 바뀌어요.']},
   {t:'타로 점괘',lines:TAROT.map(([name,,effect])=>name+' · '+effect)},
 ];
 export const ESTATE_RULES = ESTATE_GUIDE.flatMap(g=>g.lines);
@@ -1204,11 +1218,11 @@ export function estateOptions(s){
       const next=s.tiles[(p.pos+s.sum)%32];
       return agree('again','운명 변경권 사용','이대로 이동 · '+next.name+(next.owner&&next.owner!==p.seat?' 통행료 '+estateRent(s,next)+'만':'')+(p.pos+s.sum>=32?' · 월급 20만':''));
     }
-    case 'tarot':return s.deck.slice(0,3).map((_,i)=>opt(String(i), (i+1)+'번 카드'));
+    case 'tarot':return s.deck.slice(0,3).map((_,i)=>opt(String(i), ['왼쪽','가운데','오른쪽'][i]+' 카드'));
     case 'buy':case 'build':{
       const buy=s.phase==='buy';
       const post=buy?{...t,owner:p.seat}:t;
-      return agree('yes',(buy?'매입':t.level?'랜드마크':'가게 짓기')+' '+money+'만 · 잔액 '+(p.cash-money)+'만 · 통행료 '+estateRent(s,post,buy?0:t.level+1)+'만');
+      return agree('yes',(buy?'매입':t.level?'랜드마크':'가게 짓기')+' '+money+'만 · 잔액 '+(p.cash-money)+'만 · 통행료 '+estateRent(s,post,buy?0:t.level+1)+'만',buy?'매입 보류':'건설 보류');
     }
     case 'pass':return agree('use','패스권 사용','통행료 '+money+'만 내기');
     case 'defend':return agree('use','방어권 사용',TAROT[d.card][0]+' 효과 받기');
@@ -1341,10 +1355,9 @@ export function estateStep(s,id,rand,name=x=>x){
       if(p.cash>=s.price){s.phase=t.owner?'build':'buy';return;}
       say('현금 부족으로 통과');
     }else if(t.name==='점술소'){
-      if(!s.deck.length){
-        const pool=TAROT.map((_,i)=>i);
-        while(pool.length)s.deck.push(pool.splice(Math.floor(rand()*pool.length),1)[0]);
-      }
+      // 새 방문마다 독립적으로 세 장을 뽑는다. 기존 방의 미결 선택은 그대로 처리한다.
+      const pool=TAROT.map((_,i)=>i);
+      s.deck=Array.from({length:3},()=>pool.splice(Math.floor(rand()*pool.length),1)[0]);
       s.phase='tarot';return;
     }else if(t.name==='선물 상자'){
       const gift=Math.floor(rand()*4);p.hand.push(gift);say(who+' '+ITEMS[gift]+' 획득');
@@ -1378,7 +1391,11 @@ export function estateStep(s,id,rand,name=x=>x){
       if(id==='escape')use(p,2);
       roll(true);break;
     case 'reroll':if(id==='again'){use(p,3);roll(false);}else commitRoll();break;
-    case 'tarot':tarot(s.deck.splice(Number(id),1)[0]);break;
+    case 'tarot':{
+      const card=s.deck[Number(id)];
+      s.deck=[];
+      tarot(card);break;
+    }
     case 'defend':if(id==='use')use(actor,0);resolve(id==='use');break;
     case 'take':if(id==='yes')defend(s.deal);else{say(who+' 인수 포기');end();}break;
     case 'pass':if(id==='use'){use(p,1);end();}else charge(s.price,tile().owner);break;
@@ -1786,6 +1803,8 @@ export function start(api, opts = {}) {
       const valid = [];
       for (const b of all) {
         if (chooser && b.seat !== chooser.id) continue;
+        if (room.game==='estate' && (room.state?.phase==='tarot'||room.state?.card!=null) &&
+            sharedTarotMistake(b.say+' '+b.act)) continue;
         const checks = room.game==='estate'?{}:{ nums, results, standing, speaker: seatName(room, b.seat) };
         if (beatFits(b, checks) && sceneFits(room, b.act + ' ' + b.say, b.seat)) { valid.push(b); continue; }
         // 잘못된 뒷말만 붙은 경우 독립된 첫 반응은 살린다. 없던 대사는 만들지 않는다.
@@ -1986,14 +2005,22 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
     const st=room.state;
     const mover=st.players[st.turn],from=mover.pos;
     const roll=(st.phase==='roll' && id!=='skip') || (st.phase==='reroll' && id==='again');
+    const chooser=curSeat(room);
+    // 공개 가능한 선택지만 연출에 남긴다. 버리는 패 이외의 손패와 카드 앞면은 비공개다.
+    let decision=null;
+    if(!chooser.me && (st.phase!=='roll'||mover.rest)){
+      const options=estateOptions(st), selected=options.findIndex(o=>o.id===id);
+      decision={seat:chooser.id,phase:st.phase,selected:st.phase==='discard'?0:selected,
+        labels:st.phase==='discard'?[options[selected].label]:options.map(o=>o.label)};
+    }
     const ev=estateStep(st,id,secureRand,x=>seatName(room,x));
     const motion=roll||from!==mover.pos?{seat:mover.seat,from,to:mover.pos,roll}:null;
     // 연출에 필요한 공개 정보만 기록한다. 덱과 상대 패는 기록하지 않는다.
     const {revision,turn,round,phase,dice,sum,card,defender,winners,up,down,debt}=st;
-    const estate={revision,turn,round,phase,dice,sum,card,deal:st.deal,defender:defender??null,winners,up,down,debt,
+    const estate={revision,turn,round,phase,dice,sum,card,price:st.price,deal:st.deal,defender:defender??null,winners,up,down,debt,
       players:st.players.map(p=>({...p,hand:p.seat==='me'?[...p.hand]:[]})),
       plots:Object.fromEntries(st.tiles.filter(t=>t.owner).map(t=>[t.i,[t.owner,t.level]]))};
-    logPush(room,{kind:phase==='over'?'win':'game',text:ev.text,seat:ev.seat,ev:{type:'estate',estate,motion},why});
+    logPush(room,{kind:phase==='over'?'win':'game',text:ev.text,seat:ev.seat,ev:{type:'estate',estate,motion,decision},why});
     return ev.text;
   }
   function estateReaction(st,text,settings){
@@ -2009,12 +2036,23 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
       const choices=estateOptions(st);
       let pick,why='';
       if(choices.length>1&&talkOf(settings).turn){
-        const task=seat.name+'의 차례. 본인만 결정한다. 아직 실행 전이다. 가능한 행동 하나의 id와 why를 쓰고 본인 의도만 말한다.\n'+choices.map(o=>o.id+' = '+o.label).join('\n');
+        const tarot=st.phase==='tarot';
+        const ids=choices.map((o,i)=>tarot?['left','center','right'][i]:o.id);
+        const context=tarot?'방금 나만을 위해 펼쳐진 새 카드다. 앞사람과 공유하지 않는다. 이전 선택과 남은 카드, 번호는 언급하지 않는다. 위치를 말한다면 choice와 일치시킨다.':
+          ['buy','build'].includes(st.phase)?st.tiles[st.players[st.turn].pos].name+' · 현금 '+st.players[st.turn].cash+'만. 매입·건설 후 남는 돈과 통행료를 고려한다. 거래나 협상은 없다.':'';
+        const task=seat.name+'의 차례. 본인만 결정한다. 아직 실행 전이다. 가능한 행동 하나의 id와 why를 쓰고 지금 망설이는 부분이나 기대만 짧게 말한다. 가격을 읽거나 결과를 미리 단정하지 않는다. '+context+'\n'+choices.map((o,i)=>ids[i]+' = '+o.label).join('\n');
         const sc=await tableScene(room,user,settings,task,{chooser:seat,maxBeats:1,defer:true});
         if(sc.issue){room.aiIssue=sc.issue;return;}
         noteDropped(room,sc.dropped);
-        pick=choices.find(o=>o.id===sc.choice);
-        if(pick){why=sc.why;logBeats(room,sc.beats);}
+        pick=choices[ids.indexOf(sc.choice)];
+        if(pick){
+          const fits=t=>!tarot||(!sharedTarotMistake(t)&&!/[123]번|[첫두세] 번째/.test(t)&&
+            !['왼쪽','가운데','오른쪽'].some((word,i)=>t.includes(word)&&i!==Number(pick.id)));
+          why=fits(sc.why)?sc.why:'';
+          const valid=sc.beats.filter(b=>fits(b.say+' '+b.act));
+          noteDropped(room,sc.beats.filter(b=>!valid.includes(b)));
+          logBeats(room,valid);
+        }
       }
       pick??=estateAuto(st,secureRand);
       const text=recordEstate(room,pick.id,why);
@@ -2255,12 +2293,15 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
         const st = room.state;
         expectedRevision = st?.revision ?? 0;
         aiTurnNow = !!(room.status === 'open' && st && !['ready','over'].includes(st.phase) && !(st.orderRolls && !st.last) && !curSeat(room)?.me);
-        wantGo = aiTurnNow && PROCEED_RE.test(t);
+        wantGo = aiTurnNow && (PROCEED_RE.test(t)||estateCue(room,t));
         if (room.status === 'open' && T.chat && !(wantGo && PURE_PROCEED_RE.test(t))) {
           const { named, group } = chatFocus(room, t);
           if (!group && settings.talk !== 'more') chatLimit = Math.min(T.chat, named.length ? 3 : t.length <= 12 ? 1 : 2);
-          task = `${me.name}이(가) 테이블에 방금 이렇게 말했다: "${t}"
-${named.length ? `${named.map((s) => s.name).join(', ')}은(는) 불렸으니 꼭 대답한다. ` : ''}부른 대상이나 말과 가장 관련 있는 한 사람이 먼저 답한다. 다른 인물은 새롭게 끼어들 이유가 있을 때만. 순번대로 답하지 않는다. 판은 움직이지 않는다(던지기·이동은 엔진만).${wantGo ? ' 게임을 진행하자는 말이니 짧게(1~2토막) 받아친다.' : ''}`;
+          const instruction=room.game==='estate'&&st?.phase==='roll'&&aiTurnNow?
+            (wantGo?'현재 차례인 '+curSeat(room).name+'의 진행 요청이다. proceed=true. 엔진이 이어서 진행하므로 결과를 예고하지 않는다.':
+            '진행 요청이 아니라면 곧바로 던지겠다고 말하지 않는다. 진행을 원하면 proceed=true로 답한다.'):'';
+          task = `${instruction?instruction+' ':''}${me.name}이(가) 테이블에 방금 이렇게 말했다: "${t}"
+${named.length ? `${named.map((s) => s.name).join(', ')}은(는) 불렸으니 꼭 대답한다. ` : ''}부른 대상이나 말과 가장 관련 있는 한 사람이 먼저 답한다. 다른 인물은 새롭게 끼어들 이유가 있을 때만. 순번대로 답하지 않는다. ${instruction?'던지기·이동은 엔진에 맡긴다.':'판은 움직이지 않는다(던지기·이동은 엔진만).'}${wantGo ? ' 게임을 진행하자는 말이니 짧게(1~2토막) 받아친다.' : ''}`;
         }
         return room;
       });
@@ -2296,9 +2337,10 @@ ${named.length ? `${named.map((s) => s.name).join(', ')}은(는) 불렸으니 �
         return { room: publicRoom(await loadRoom(roomId,user),user) };
       } finally { retrying.delete(key); }
     },
-    async nudge({ roomId }, user) {
+    async nudge({ roomId, revision }, user) {
       if (retrying.has(user + ':' + roomId)) throw new Error('응답을 다시 받고 있어요.');
       const room = await withRoom(roomId,user,async room => {
+        if(room.game==='estate')checkRevision(room.state,revision);
         if (currentIssue(room)) { room.aiIssue = null; await saveRoom(room,user); }
         return room;
       });

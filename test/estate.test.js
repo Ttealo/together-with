@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { estatePath,estateCell,newEstate,startEstate,estateOptions,estateAuto,estateStep,estateTotal,estateRent,estateActor,estateBoardText } from '../src/estate.js';
-import { actorId,sceneFits,buildTableMessages } from '../src/core.js';
+import { estateCue,sharedTarotMistake,actorId,sceneFits,buildTableMessages } from '../src/core.js';
 test('32칸 이동 · 모든 출발점과 주사위 합에서 모서리와 출발 칸을 한 칸씩 통과',()=>{
   assert.deepEqual(estatePath(29,3),[30,31,0,1,2,3]);
   assert.deepEqual(estatePath(4,4),[]);
@@ -30,7 +30,7 @@ test('점술소 선택은 공개한 한 장만 소비하고 최종 재굴림으�
  go(s,'again');assert.equal(p.cash,140);assert.equal(p.pos,2);assert.equal(p.omen,null);
  go(s,'yes');assert.equal(s.tiles[2].owner,'me');
  s.players[1].pos=1;go(s,'roll');assert.equal(s.phase,'tarot');assert.equal(estateOptions(s).length,3);
- go(s,'1');assert.equal(s.deck.length,11);assert.equal(s.card,1);assert.equal(s.phase,'defend');
+ go(s,'1');assert.equal(s.deck.length,0);assert.equal(s.card,1);assert.equal(s.phase,'defend');
  go(s,'use');assert.equal(s.players[1].cash,146);
 });
 test('황제 인수는 소유자만 방어하고 방어 시 대금·소유권 유지',()=>{
@@ -78,4 +78,28 @@ test('2~4인 600판 재저장·재개 및 모든 분기 검사',()=>{
   assert.ok(s.winners.length&&s.round<=20);
  }
  assert.equal(cards.size,12);assert.deepEqual(phases,new Set('roll buy tarot defend build reroll pass festival take discard sell'.split(' ')));
+});
+
+test('점술소는 직전 방문에서 고른 자리와 카드까지 새로 펼친다',()=>{
+ const s=setup();
+ s.deck=[8,9,10,11];
+ for(const p of s.players){
+   p.pos=1; p.hand=[];
+   go(s,'roll');
+   assert.deepEqual(s.deck,[0,1,2]);
+   assert.deepEqual(estateOptions(s).map(o=>o.label),['왼쪽 카드','가운데 카드','오른쪽 카드']);
+   go(s,'0');
+   assert.equal(s.card,0);
+   assert.deepEqual(s.deck,[]);
+ }
+});
+test('땅따먹기 · 현재 주사위 차례 재촉과 공유 타로 오해만 구분',()=>{
+ const room={game:'estate',state:setup(),seats:[{id:'me',name:'시루'},{id:'s1',name:'모카'}]};
+ room.state.turn=1;
+ assert.ok(estateCue(room,'뭐야 모카 안 해?'));
+ for(const t of ['두부 안 해?', '모카 던지지 마','모카 밥 안 먹어?'])assert.ok(!estateCue(room,t));
+ room.state.phase='buy';
+ assert.ok(!estateCue(room,'모카 안 해?'));
+ for(const t of ['모카가 2번 털어갔으니까','앞에서 다 뽑으셨으니까','네가 첫 번째 뽑았으니 나는 남은 거 가지고 갈게'])assert.ok(sharedTarotMistake(t));
+ for(const t of ['남은 걸로 땅 사자','왼쪽 카드가 끌려','아까도 가운데였지?'])assert.ok(!sharedTarotMistake(t));
 });

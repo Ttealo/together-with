@@ -29,7 +29,7 @@ export const ESTATE_GUIDE = [
     '평가액은 기본가와 건설 원가의 합. 부족하면 평가액 60%로 팔고, 모두 팔아도 모자라면 파산해요. 거래와 협상은 없어요.']},
   {t:'특수 칸',lines:['낮잠 섬은 다음 한 차례 휴식, 야시장은 12만, 건축제는 무료 한 단계 건설(대상 없으면 10만).',
     '선물 상자와 시작 시 카드 한 장씩, 최대 세 장. 방어권은 불리한 타로, 패스권은 통행료, 탈출권은 휴식을 막아요. 운명 변경권은 두 주사위를 한 번 다시 굴려요.',
-    '점술소는 선택한 한 장만 공개해요. 예언은 다음 최종 굴림이나 도착 한 번만 적용해요. 마지막 라운드에 뽑은 예언은 10만으로 바뀌어요.']},
+    '점술소는 방문할 때마다 12종 중 서로 다른 세 장을 새로 펼쳐요. 방문자가 한 장을 고르면 나머지는 사라져요. 다른 사람의 선택은 영향을 주지 않아요. 예언은 다음 최종 굴림이나 도착 한 번만 적용해요. 마지막 라운드에 뽑은 예언은 10만으로 바뀌어요.']},
   {t:'타로 점괘',lines:TAROT.map(([name,,effect])=>name+' · '+effect)},
 ];
 export const ESTATE_RULES = ESTATE_GUIDE.flatMap(g=>g.lines);
@@ -72,11 +72,11 @@ export function estateOptions(s){
       const next=s.tiles[(p.pos+s.sum)%32];
       return agree('again','운명 변경권 사용','이대로 이동 · '+next.name+(next.owner&&next.owner!==p.seat?' 통행료 '+estateRent(s,next)+'만':'')+(p.pos+s.sum>=32?' · 월급 20만':''));
     }
-    case 'tarot':return s.deck.slice(0,3).map((_,i)=>opt(String(i), (i+1)+'번 카드'));
+    case 'tarot':return s.deck.slice(0,3).map((_,i)=>opt(String(i), ['왼쪽','가운데','오른쪽'][i]+' 카드'));
     case 'buy':case 'build':{
       const buy=s.phase==='buy';
       const post=buy?{...t,owner:p.seat}:t;
-      return agree('yes',(buy?'매입':t.level?'랜드마크':'가게 짓기')+' '+money+'만 · 잔액 '+(p.cash-money)+'만 · 통행료 '+estateRent(s,post,buy?0:t.level+1)+'만');
+      return agree('yes',(buy?'매입':t.level?'랜드마크':'가게 짓기')+' '+money+'만 · 잔액 '+(p.cash-money)+'만 · 통행료 '+estateRent(s,post,buy?0:t.level+1)+'만',buy?'매입 보류':'건설 보류');
     }
     case 'pass':return agree('use','패스권 사용','통행료 '+money+'만 내기');
     case 'defend':return agree('use','방어권 사용',TAROT[d.card][0]+' 효과 받기');
@@ -209,10 +209,9 @@ export function estateStep(s,id,rand,name=x=>x){
       if(p.cash>=s.price){s.phase=t.owner?'build':'buy';return;}
       say('현금 부족으로 통과');
     }else if(t.name==='점술소'){
-      if(!s.deck.length){
-        const pool=TAROT.map((_,i)=>i);
-        while(pool.length)s.deck.push(pool.splice(Math.floor(rand()*pool.length),1)[0]);
-      }
+      // 새 방문마다 독립적으로 세 장을 뽑는다. 기존 방의 미결 선택은 그대로 처리한다.
+      const pool=TAROT.map((_,i)=>i);
+      s.deck=Array.from({length:3},()=>pool.splice(Math.floor(rand()*pool.length),1)[0]);
       s.phase='tarot';return;
     }else if(t.name==='선물 상자'){
       const gift=Math.floor(rand()*4);p.hand.push(gift);say(who+' '+ITEMS[gift]+' 획득');
@@ -246,7 +245,11 @@ export function estateStep(s,id,rand,name=x=>x){
       if(id==='escape')use(p,2);
       roll(true);break;
     case 'reroll':if(id==='again'){use(p,3);roll(false);}else commitRoll();break;
-    case 'tarot':tarot(s.deck.splice(Number(id),1)[0]);break;
+    case 'tarot':{
+      const card=s.deck[Number(id)];
+      s.deck=[];
+      tarot(card);break;
+    }
     case 'defend':if(id==='use')use(actor,0);resolve(id==='use');break;
     case 'take':if(id==='yes')defend(s.deal);else{say(who+' 인수 포기');end();}break;
     case 'pass':if(id==='use'){use(p,1);end();}else charge(s.price,tile().owner);break;

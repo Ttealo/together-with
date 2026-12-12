@@ -1,4 +1,4 @@
-import { estatePath, estateCell, DISTRICTS, ITEMS, TAROT, ESTATE_GUIDE, estatePrice, estateRent, estateTotal } from './estate.js';
+import { estateOptions, estatePath, estateCell, DISTRICTS, ITEMS, TAROT, ESTATE_GUIDE, estatePrice, estateRent, estateTotal } from './estate.js';
 import { ESTATE_ART } from './estate-art.js';
 import { ORDER_METHODS, STAKES, stakeText, actorId, sideOf, sideMembers, modeName, seatName, formSides, YUT_POS, nodeName, fmtLabel, fmtHM, fmtSpan, GAMES, yutPath, GRADE_LABEL, YUT_GUIDE } from './core.js';
 
@@ -90,6 +90,22 @@ width:100%;height:100%;display:flex;flex-direction:column;background:var(--tw-bg
 .tw-grid .changed>img{animation:tw-construct .55s ease-out}
 @keyframes tw-money{from{opacity:0;transform:translateY(10px) scale(.7)}to{opacity:1;transform:none}}
 @keyframes tw-construct{0%{transform:scale(.3)}55%{transform:scale(1.25)}100%{transform:none}}
+}
+.tw-observe{display:grid;gap:1.7cqw;justify-items:center}
+.tw-observe .tw-offer{border:2px solid #cab592;padding:1.4cqw 2cqw;border-radius:12px;background:#fffaf1;font-weight:700;line-height:1.35}
+.tw-observe .picked{background:#adf3c9;border-color:#247654;box-shadow:0 3px 0 #428561}
+.tw-fan{display:flex;justify-content:center;gap:2cqw;margin:2cqw auto 1cqw;perspective:700px}
+.tw-fan .tw-card-back{border-radius:10%;background:#562879;padding:3px;display:grid;width:15cqw;aspect-ratio:3/4;box-shadow:0 3px 6px #42346d66}
+.tw-card-back.chosen{transform:translateY(-1.5cqw) scale(1.09);box-shadow:0 0 0 3px #ffca3e,0 0 16px #fac75d}
+.tw-card-back.muted{opacity:.48}
+.tw-card-back img{width:100%;height:100%;object-fit:fill!important}
+.tw-observe strong{color:#543079}
+.tw-center .tw-next-seat{background:#9beebd;color:#184934;box-shadow:0 3px #377355;padding:8px 18px}
+@media(prefers-reduced-motion:no-preference){
+.tw-card-back.face-up{animation:tw-turn-card .6s ease-out}
+.tw-observe .picked,.tw-card-back.chosen:not(.face-up){animation:tw-pick .45s ease-out}
+@keyframes tw-turn-card{from{transform:translateY(-1.5cqw) rotateY(90deg)}}
+@keyframes tw-pick{from{opacity:.55;transform:translateY(5px)}}
 }
 .tw-pair{--edge:clamp(40px,11cqw,82px);display:flex;justify-content:center;gap:calc(var(--edge)*.58);padding:calc(var(--edge)*.26) 0}
 .tw-d6{width:var(--edge);height:var(--edge);perspective:500px;border-radius:22%;box-shadow:0 5px 0 #9e673937,0 8px 14px #80552b33}
@@ -313,9 +329,24 @@ export function setup(ctx) {
   }
   // 확정된 기록을 재생한다. 주사위 보류와 실제 이동은 별개의 사건일 수 있다.
   async function playEstate(l,my){
-    const {motion,estate}=l.ev;
+    const {motion,estate,decision}=l.ev;
     const r=S.room;
     const before=viewState(r);
+    if(decision){
+      const tarot=decision.phase==='tarot';
+      const fx=S.fx={kind:'decision',...decision};
+      render();
+      if(!await wait(tarot?1900:2400,my))return false;
+      fx.index=decision.selected;
+      render();
+      if(!await wait(1550,my))return false;
+      if(tarot&&estate.card!=null){
+        fx.face=estate.card;
+        render();
+        if(!await wait(1850,my))return false;
+      }
+      S.fx=null;
+    }
     if(motion && estate){
       const reduced=!!window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
       const path=estatePath(motion.from,motion.to);
@@ -372,7 +403,7 @@ export function setup(ctx) {
       }
     }
     const changed=changes.lots.length||Object.keys(changes.money).length;
-    S.fx=changed?changes:null;
+    S.fx=changed||estate?.phase==='roll'?changes:null;
     reveal(l.id);
     render();
     const duration=l.kind==='win'?ESTATE_MS.win:l.text.includes('점술소 「')?ESTATE_MS.card:
@@ -836,6 +867,39 @@ export function setup(ctx) {
     const offset=(a,b)=>'translate(calc('+a+' * (100% + 2px)),calc('+b+' * (100% + 2px)))';
     pawn.animate?.([{transform:offset(px-x,py-y)},{transform:offset((px-x)/2,(py-y)/2)+' translateY(-18%) scale(1.08)'},{transform:'translate(0,0)'}],{duration:ESTATE_MS.hop*pace(),easing:'ease-in-out'});
   }
+  // 뒤에 도착한 선택 기록은 결과 공개 전까지 화면에 반영하지 않는다.
+  function decisionBody(r,choice){
+    const {phase,seat,labels,index,face}=choice;
+    const who=seatName(r,seat);
+    const p=r.state.players[r.state.turn], t=r.state.tiles[p.pos];
+    const contents=[];
+    const selected=index!=null;
+    const heading=text=>el('strong',{text});
+    if(phase==='tarot'){
+      contents.push(heading(face!=null?'「'+TAROT[face][0]+'」':selected?who+' · '+labels[index]+' 선택':'🔮 '+who+'의 점술소'),
+        el('div',{class:'tw-fan'},labels.map((label,i)=>{
+          const open=i===index&&face!=null;
+          return el('div',{class:'tw-card-back'+(selected?(i===index?' chosen':' muted'):'')+(open?' face-up':'')},
+            [estatePic(open?24+face:44,open?TAROT[face][0]:label)]);
+        })),
+        el('div',{text:face!=null?TAROT[face][1]:selected?'카드를 펼쳐 볼까요?':who+' 앞에 새 카드가 펼쳐졌어요.'}));
+    }else{
+      const purchase=phase==='buy'||phase==='build';
+      const info={pass:'통행료와 패스권',defend:'방어권',reroll:'운명 변경권',take:'인수 기회',festival:'건축제',sell:'부동산 처분',discard:'카드 정리',roll:'낮잠 섬'};
+      contents.push(heading(purchase?t.name+' · '+(phase==='buy'?'토지 매입':'건설'):info[phase]||'선택'));
+      if(purchase)contents.push(el('div',{class:'tw-land-row',style:'height:14cqw'},[plotPic(t),phase==='build'?' → ':null,phase==='build'?plotPic(t,t.level+1):null]),
+        el('div',{text:'현재 현금 '+p.cash+'만'+(phase==='build'?' · 현재 통행료 '+estateRent(r.state,t)+'만':'')}));
+      contents.push(el('div',{class:'tw-land-row'},labels.map((label,i)=>el('span',{
+        class:'tw-offer'+(i===index?' picked':''),text:(i===index?'✓ ':'')+label}))));
+      contents.push(el('div',{text:who+(selected?' · 선택 완료':' · 고민 중…')}));
+    }
+    return el('div',{class:'tw-observe'},contents);
+  }
+  function centralNext(r){
+    return r.game==='estate' && r===S.room && r.status==='open' && !r.myTurn &&
+      !['ready','over'].includes(r.state.phase) && !diceStage(r) && !r.aiIssue &&
+      !r.running && !r.thinking && !revealing() && S.closing==null;
+  }
   function estateView(r,size){
     const fx=S.fx?.kind==='estate'?S.fx:null;
     const s=r.state, p=s.players[s.turn], here=s.tiles[p.pos], me=s.players.find(q=>q.seat==='me');
@@ -856,10 +920,13 @@ export function setup(ctx) {
       ]);
     });
     const txt=(text,style='')=>el('div',{text,style});
-    const name=seatName(r,fx?.seat??actorId(s));
+    const decision=S.fx?.kind==='decision'?S.fx:null;
+    const name=seatName(r,fx?.seat??decision?.seat??actorId(s));
     const title=S.fx?.kind==='settle' && s.phase==='roll'?'이번 차례 결과':fx?s.round+' / 20라운드 · '+name:s.phase==='over'?outcomeLabel(r):s.phase==='ready'?'땅따먹기':s.round+' / 20라운드 · '+name+(s.phase==='defend'?' 방어 선택':' 차례');
     const body=[txt(title,'font-size:1.15em;font-weight:900')];
-    if(fx){
+    if(decision){
+      body.push(decisionBody(r,decision));
+    }else if(fx){
       body.push(estateDice(fx.dice,fx),
         txt(fx.rolling?'주사위를 굴리는 중…':fx.dice.join(' + ')+' = '+fx.sum+(fx.path.length?'칸':''),'font-size:1.25em;font-weight:900'));
       // 결과 확인 버튼이 나올 때 주사위가 위로 튀지 않도록 미리 높이를 확보한다.
@@ -875,10 +942,20 @@ export function setup(ctx) {
       }
     }else{
     if(s.dice && s.phase==='reroll')body.push(estateDice(s.dice),txt('주사위 합 '+s.sum+' · 이동 전'));
-    if(s.phase==='roll' && !p.rest && s.last && r.status==='open' && !S.curGame)body.push(txt('🎲  주사위 대기','font-weight:800;color:#86502c'));
-    if(s.phase==='tarot'){
-      body.push(txt('🔮 점술소 · '+(r.myTurn?'한 장을 골라주세요':'카드를 고르는 중')));
-    }else if(s.card!=null){
+    if(centralNext(r)){
+      body.push(el('button',{class:'tw-next-seat',disabled:S.busy||S.talking,text:'▶ '+name+' 차례 진행',
+        onclick:()=>act('nudge',{roomId:r.id,revision:s.revision})}));
+    }else if(s.phase==='roll' && !r.myTurn && r.running && !S.curGame){
+      body.push(txt(name+' 차례를 준비하고 있어요.'));
+    }
+    const watching=!r.myTurn && r.status==='open' && actorId(s)!=='me' && ['tarot','buy','build'].includes(s.phase);
+    if(watching){
+      const labels=s.phase==='tarot'?['왼쪽','가운데','오른쪽'].map(x=>x+' 카드'):
+        s.price!=null?estateOptions(s).map(o=>o.label):[];
+      body.push(labels.length?decisionBody(r,{phase:s.phase,seat:actorId(s),labels}):txt(name+' · 선택 대기'));
+    }else if(s.phase==='tarot'){
+      body.push(txt('🔮 점술소 · '+(r.myTurn?'이번에 펼친 카드 중 하나를 골라주세요':name+'의 새 카드')));
+    }else if(s.card!=null && (s.phase!=='roll'||S.fx?.kind==='settle')){
       const a=TAROT[s.card];
       body.push(el('div',{class:'tw-land-row'},[estatePic(24+s.card,a[0],'height:clamp(64px,20cqw,135px)'),
         el('div',{},[txt('「'+a[0]+'」','font-weight:900'),txt(a[1]),txt(a[2])])]));
@@ -900,7 +977,7 @@ export function setup(ctx) {
     if(s.phase==='sell')body.push(txt('부족한 금액 '+(s.debt.amount-p.cash)+'만 · 처분할 땅 선택'));
     if(s.phase==='discard')body.push(txt('보관 한도 초과 · 버릴 카드 선택'));
     if(s.phase==='festival')body.push(txt('무료 건설할 땅 선택'));
-    if(r.myTurn&&r.options.length){
+    if(r.myTurn&&r.options.length&&!(s.phase==='roll'&&S.fx?.kind==='settle')){
       body.push(el('div',{class:'tw-land-row'},r.options.map(o=>el('button',{
         class:s.phase==='tarot'?'tw-fate':'tw-decision',text:s.phase==='tarot'?'':o.label,'aria-label':o.label,
         disabled:S.busy||gameAhead()||S.closing!=null,onclick:()=>act('estate',{roomId:r.id,optId:o.id,revision:s.revision})},s.phase==='tarot'?[estatePic(44,o.label,'display:block;width:100%;height:100%')]:[]))));
@@ -909,7 +986,7 @@ export function setup(ctx) {
     const hand=el('div',{class:'tw-land-row'},[txt('내 카드'),...me.hand.map(i=>el('span',{class:'tw-item'},[
       estatePic(36+i,ITEMS[i],'height:34px'),ITEMS[i]])),me.hand.length?null:'없음']);
     const board=el('div',{class:'tw-estate',style:'width:'+size+'px'},[
-      el('div',{class:'tw-grid'},[...track,el('div',{class:'tw-center'+(s.phase==='tarot'?' night':'')},[el('div',{class:!fx&&S.curGame?'tw-fresh':''},body)])]),
+      el('div',{class:'tw-grid'},[...track,el('div',{class:'tw-center'+(s.phase==='tarot'||decision?.phase==='tarot'?' night':'')},[el('div',{class:!fx&&S.curGame?'tw-fresh':''},body)])]),
       focus,hand,...s.players.filter(q=>q.omen!=null&&!q.out).map(q=>txt('🔮 '+seatName(r,q.seat)+' · '+TAROT[q.omen][0]+' — '+TAROT[q.omen][2])),
       s.up!=null?txt('시세 · '+s.labels[s.up]+' +20% / '+s.labels[s.down]+' −20%'):null
     ]);
@@ -1180,7 +1257,8 @@ export function setup(ctx) {
           el('div', { class: 'tw-rpick' }, [el('span', { class: 'm', text: rs.length > 1 ? '어느 결과부터 쓸까요?' : '쓸 결과' }), ...rs.map((x) => el('button', { class: `tw-btn ${x === cur ? 'on' : ''}`, text: `${x} · ${STEP_TXT[x] || ''}`, disabled: S.busy, onclick: () => { S.pickR = x; S.pickTo = null; render(); } }))]),
           el('div', { class: 'm', style: 'text-align:center', text: `「${cur}」은 정확히 ${STEP_TXT[cur]}. 파란 점선 = 말이 가는 길, 파란 칸을 누르거나 아래에서 어느 말을 옮길지 고르세요.` }),
           el('div', { class: 'tw-opts' }, list.map((o) => el('button', { class: 'tw-btn', text: o.label, disabled: S.busy, onclick: () => { S.pickTo = null; S.pickR = null; act('move', { roomId: r.id, revision: st.revision ?? 0, optId: o.id }); } }))));
-      } else if (busyAI) box.append(el('div', { class: 'tw-wait' }, [dots(), r.thinking === 'table' ? ' 다들 반응하는 중' : r.thinking ? ` ${r.seats.find((s) => s.id === r.thinking)?.name || ''}이(가) 고민 중` : ` ${cur?.name || ''} 차례`]));
+      } else if (centralNext(r)) { /* 판 중앙에 진행 버튼 표시 */ }
+      else if (busyAI) box.append(el('div', { class: 'tw-wait' }, [dots(), r.thinking === 'table' ? ' 다들 반응하는 중' : r.thinking ? ` ${r.seats.find((s) => s.id === r.thinking)?.name || ''}이(가) 고민 중` : ` ${cur?.name || ''} 차례`]));
       else box.append(el('button', { class: 'tw-btn pri tw-next', text: r.aiIssue?.kind === 'choice' && S.st?.settings?.talk!=='off' ? '↻ 선택 재시도' : r.aiIssue ? '응답 건너뛰고 다음 차례' : `다음 ▶ ${cur?.name || ''} 차례`, disabled: S.busy, onclick: () => r.aiIssue?.kind === 'choice' && S.st?.settings?.talk!=='off' ? act('retryAI', {roomId:r.id,issueId:r.aiIssue.id}) : act('nudge', { roomId: r.id }) }));
       if (S.closing != null) box.append(el('div', { class: 'tw-card', style: 'margin:0' }, [
         el('div', { class: 'm', text: '방을 닫으면 기억 묶음을 만들어 본편에 넘겨요(말 양 끔이면 모델 호출 없음). 이 놀이에 흐른 이야기 시간:' }),

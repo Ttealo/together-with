@@ -766,6 +766,20 @@ const RES_V = { 빽도: -1, 도: 1, 개: 2, 걸: 3, 윷: 4, 모: 5 };
 const SPOT_GOAL = { 뒷모: ['o10'], 방: ['c'], 지름길: ['o5', 'o10', 'c'], 모서리: ['o5', 'o10', 'o15'] };
 const IF_RES_RE = /(?<![가-힣])(빽도|도|개|걸|윷|모)\s*(?:만|이|가|라도|만\s*딱)?\s*(?:나오면|뜨면|나와도|던지면)[^.!?\n]{0,15}?(뒷모|지름길|방|모서리)/g;
 // 진행 요구로 읽을 말(「다음」 「던져」 「○○ 차례인데?」 …)
+// 판을 바꾸는 말은 현재 조작자를 향한 명시적인 진행 요청만 보완한다.
+export function estateCue(room,text){
+  const s=room.state;
+  if(room.game!=='estate'||s?.phase!=='roll'||s.players[s.turn].rest)return false;
+  const who=seatName(room,actorId(s));
+  const t=text.trim().replace(/[!?~.ㅋㅎ？！\s]+$/gu,'').replace(/^(?:뭐야|근데|자|어이|야)[,\s]+/u,'');
+  const addressed=t.startsWith(who);
+  const words=addressed?t.slice(who.length).replace(/^(?:님|야|아|씨|는|은)?[,\s]*/u,''):t;
+  return (addressed&&/^(?:왜\s*)?(?:아직\s*)?(?:주사위\s*)?안\s*(?:해|하냐|하세요|굴려|던져|하는 거야)$/.test(words))||
+    /^(?:이제\s*|빨리\s*)?(?:주사위(?:를)?\s*)?(?:굴려|던져|굴려줘|던져줘|굴리세요|던지세요|시작해|진행해)$/.test(words);
+}
+export function sharedTarotMistake(text){
+  return /(?:[123]\s*번|첫\s*번째|두\s*번째|세\s*번째|가운데|왼쪽|오른쪽).{0,12}(?:털어\s*갔|가져갔|뽑아\s*갔|가져가서|골라서|뽑았으?니|뽑으셨으니)|(?:앞에서|다들|이미).{0,10}(?:다\s*뽑|다\s*가져|뽑으셨으니)|(?:남은|남겨\s*둔|남아\s*있는|남겨\s*준)\s*(?:카드|한 장|[123]\s*번|걸로\s*(?:뽑|고르|할게)|거\s*(?:가지|가져|뽑|할|고르))|(?:카드|[123]번).{0,6}(?:밖에|만)\s*남/.test(text);
+}
 export const PROCEED_RE = /^\s*(다음|ㄱ+|고고|go\b|던져|던지자|빨리|진행|계속|넘겨|넘어가)|차례(인데|야|잖아|지|다)|(다음|계속)\s*(가|하|진행|ㄱ)/i;
 export const PURE_PROCEED_RE = /^\s*(다음|ㄱ+|고고|go|진행|계속|넘겨|빨리)\s*[!.?~ㄱ]*\s*$/i;
 
@@ -1040,7 +1054,7 @@ export function rosterNote(room) {
 }
 function recentRoles(room) {
   const events = room.log.filter(l => l.ev?.type === 'capture').slice(-3);
-  const spoken = room.log.filter(l => l.kind === 'say' || l.kind === 'chat').slice(-6);
+  const spoken = room.log.filter(l => l.kind === 'chat' || (l.kind === 'say' && (room.game!=='estate'||!sharedTarotMistake(l.text)))).slice(-6);
   const lines = events.map(l => `잡은 사람 ${seatName(room,l.seat)} → 잡힌 쪽 ${seatName(room,l.ev.victim)} (${nodeName(l.ev.to || l.ev.at)})`);
   for (const l of spoken) {
     const addressed = room.seats.filter(s => s.id !== l.seat && s.name && l.text.trim().startsWith(s.name)
@@ -1052,8 +1066,8 @@ function recentRoles(room) {
 export function buildTableMessages({ room, cast, me = '', meNote = '', rel = '', board = '', task, requestType = 'chat', recent = 24, trackers = [], maxBeats = 5, rules = '', korean = false, extra = '' }) {
   const names = cast.map((c) => c.seat.name);
   const vars = { me: me || '나', game: GAMES[room.game]?.name || room.game, names: names.join(', ') };
-  const sys = [PROMPTS.table, GUIDES.talk, ...(room.game === 'estate' ? ['땅따먹기 개인전. 판정은 엔진만 한다. 선택 요청이면 현재 선택자의 성격과 자산에 맞춰 제시된 id 하나만 choice로 고르고 확정 전에는 의도만 말한다. 미공개 타로와 주사위 결과는 모른다. 예언은 조건부이며 재굴림 후 최종값만 인정한다. 거래나 흥정 금지. 반응은 최근 확정 사건의 당사자를 구분하고 금액과 순위를 추측하지 않는다.'] : [GUIDES.play, GUIDES.facts]), extra, korean ? GUIDES.korean : ''].filter(Boolean).map((t) => fill(t, vars)).join('\n\n');
-  const log = room.log.slice(-recent).map((l) => logLine(room, l)).filter(Boolean);
+  const sys = [PROMPTS.table, GUIDES.talk, ...(room.game === 'estate' ? ['땅따먹기 개인전. 판정은 엔진만 한다. 선택 요청이면 현재 선택자의 성격과 자산에 맞춰 제시된 id 하나만 choice로 고르고 확정 전에는 의도만 말한다. 미공개 타로와 주사위 결과는 모른다. 점술소는 방문할 때마다 지금 방문자만을 위해 새로 섞어 펼친다. 다른 사람의 카드나 남은 자리를 이어받지 않는다. 이전 사람이 고른 위치도 자유롭게 선택할 수 있다. 기록에 다른 해석이 있어도 따라 하지 않는다. 번호를 중계하지 말고 개인적인 감이나 바람을 표현한다. 예언은 조건부이며 재굴림 후 최종값만 인정한다. 거래나 흥정 금지. 반응은 최근 확정 사건의 당사자를 구분하고 금액과 순위를 추측하지 않는다.'] : [GUIDES.play, GUIDES.facts]), extra, korean ? GUIDES.korean : ''].filter(Boolean).map((t) => fill(t, vars)).join('\n\n');
+  const log = room.log.slice(-recent).filter(l=>room.game!=='estate'||l.kind!=='say'||!sharedTarotMistake(l.text)).map((l) => logLine(room, l)).filter(Boolean);
   const NL = '\n';
   // 캐시용 순서만 맞춘다. 최신 카드·권한·기억의 조회를 생략하지 않는다.
   const people = cast.map(c => [`## ${c.seat.name}`, c.card].filter(Boolean).join(NL));
