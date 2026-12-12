@@ -819,3 +819,68 @@ test('진행 신호만 있고 대사가 없으면 미응답으로 표시하고 �
   assert.equal(r.running,false);
   assert.deepEqual(r.state,f.state);
 });
+
+for(const talk of ['off','normal'])test('땅따먹기 '+talk+' · 개인전 준비부터 공동 덱 보호와 종료 기억까지',async t=>{
+  const f=fakeHost();
+  let seed=17;
+  t.mock.method(globalThis.crypto,'getRandomValues',a=>{a[0]=seed=(Math.imul(seed,1664525)+1013904223)>>>0;return a;});
+  start(f.api,{delay:0});
+  await f.ask('saveSettings',{settings:{talk,autoRun:'toMe'}});
+  let {room}=await f.ask('open',{game:'estate',chatId:'chat1',seats:['tae','ha'],orderMethod:'manual',estate:{market:true,disaster:true,districts:['나루']}});
+  const roomId=room.id;
+  assert.equal(room.state.phase,'ready');
+  room=(await f.ask('start',{roomId,revision:0,picks:['me','s1','s2']})).room;
+  assert.deepEqual(room.state.players.map(p=>p.cash),[140,148,156]);
+  assert.equal(room.state.tiles[1].name,'나루 1');
+  await assert.rejects(f.ask('throw',{roomId}));
+  await assert.rejects(f.ask('estate',{roomId,optId:'roll',revision:0}));
+  for(let i=0;room.state.phase!=='over';i++){
+    assert.ok(i<150);
+    assert.equal(room.state.deck,undefined);
+    assert.deepEqual(room.state.players[1].hand,[]);
+    assert.ok(room.myTurn&&room.options.length);
+    await f.ask('estate',{roomId,revision:room.state.revision,optId:room.options[0].id});
+    room=await waitIdle(f.ask,roomId);
+  }
+  assert.ok(room.state.winners.length);
+  assert.match(room.statusLine,/승리/);
+  const closed=(await f.ask('close',{roomId})).room;
+  assert.match(closed.memory.result,/승리/);
+  assert.match(closed.memory.line,/땅따먹기/);
+  assert.equal(f.messages.chat1.at(-1).extra.hidden,true);
+  if(talk==='off')assert.equal(f.calls.length,0);
+  else assert.ok(f.calls.some(c=>c.messages[1].content.includes('선택 대기')));
+  t.diagnostic('가짜 모델 호출 '+f.calls.length+'회');
+});
+
+test('땅따먹기 · 선택 실패 후 재호출은 같은 땅에서 한 번만 매입한다',async t=>{
+  const f=fakeHost();
+  t.mock.method(globalThis.crypto,'getRandomValues',a=>a.fill(0));
+  start(f.api,{delay:0});
+  await f.ask('saveSettings',{settings:{talk:'less'}});
+  let count=0;
+  f.api.generate.quiet=async req=>{
+    assert.match(req.messages[1].content,/꽃길 2/);
+    if(++count===1)throw Error('network');
+    return {content:JSON.stringify({choice:'yes',why:'꽃길 선점',beats:[{who:'태오',say:'여기 찜할게.'}]})};
+  };
+  const {room:{id:roomId}}=await f.ask('open',{game:'estate',chatId:'chat1',seats:['tae'],orderMethod:'manual'});
+  await f.ask('start',{roomId,revision:0,picks:['s1','me']});
+  await f.ask('nudge',{roomId});
+  let room;
+  for(let i=0;i<100;i++){
+    room=(await f.ask('room',{roomId})).room;
+    if(!room.running&&room.aiIssue)break;
+    await new Promise(r=>setTimeout(r,5));
+  }
+  assert.equal(room.aiIssue.kind,'choice');
+  assert.equal(room.state.phase,'buy');
+  const issueId=room.aiIssue.id;
+  await f.ask('retryAI',{roomId,issueId});
+  room=await waitIdle(f.ask,roomId);
+  assert.equal(room.state.players[0].cash,120);
+  assert.equal(room.state.tiles[2].owner,'s1');
+  assert.equal(room.log.filter(l=>l.text.includes('주사위 1 + 1')).length,1);
+  assert.equal(room.log.filter(l=>l.why==='꽃길 선점').length,1);
+  await assert.rejects(f.ask('retryAI',{roomId,issueId}));
+});

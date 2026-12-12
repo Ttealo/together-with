@@ -222,6 +222,7 @@ export function shuffleSeats(seats, rand) {
 export const sideMembers = p => p.members || [p.seat];
 export const actorId = st => {
   if (st.phase === 'ready') return null;
+  if (st.kind === 'estate') return st.players[st.defender ?? st.turn].seat;
   const ids = sideMembers(st.players[st.turn]);
   return ids[(st.round - 1) % ids.length];
 };
@@ -273,7 +274,7 @@ export function stakeText(room, finished = false) {
   const term = `「${stake.text}」`;
   if (state?.winner == null) return finished ? '승부 없이 종료 · 내기 무효' :
     `내기 · ${STAKES[stake.kind]} · ${term}`;
-  const winners = sideMembers(state.players[state.winner]);
+  const winners = state.winners?.length ? state.winners : sideMembers(state.players[state.winner]);
   const beneficiaries = winners.map(id => seatName(room, id)).join('·');
   const others = room.seats.filter(s => !winners.includes(s.id)).map(s => s.name).join('·');
   if (stake.kind === 'right') return `우승자 권리(미사용) · ${beneficiaries} — ${term}`;
@@ -641,6 +642,12 @@ export function sceneFits(room, text, speaker = '') {
   if (count && !/팀|우리끼리|빼고|다음 판/.test(text) && (number[count[1]] || parseInt(count[1],10)) !== room.seats.length) return false;
   if (/인원(?:이|은)?\s*홀수/.test(text) && room.seats.length % 2 === 0) return false;
   const st = room.state;
+  if (room.game==='estate' && st?.players && speaker) {
+    const me=st.players.find(p=>p.seat===speaker);
+    const claim=text.match(/(?:내|제) (?:현금|잔액)(?:이|은)?(?: 지금)? (\d+)만(?: 원)?(?:이야|이에요| 남았|밖에 없)/);
+    if(claim && me && Number(claim[1])!==me.cash)return false;
+    if(/(?:더블|같은 눈).{0,6}(?:이니까|이라서|나와서) (?:한 번 더|또 굴)/.test(text))return false;
+  }
   if (!st?.players || room.game !== 'yut') return true;
   const resultWord = /(?:^|[\s“"'(,.!?])(?:윷|모|빽도|걸|개|도|결과)(?:은|는|을|를|부터)?(?=\s|$)/;
   const bank = /(?:아껴|아끼|아낄|이월|킵해|저장해|묵혀|다음 (?:턴|차례|바퀴).{0,6}(?:쓰|쓸)|나중에.{0,4}(?:쓰|쓸))/;
@@ -764,7 +771,7 @@ export const PURE_PROCEED_RE = /^\s*(다음|ㄱ+|고고|go|진행|계속|넘겨|
 
 export const GAMES = {
   yut: { name: '윷놀이', kind: 'A', ready: true, min: 2, max: 4 },
-  estate: { name: '땅따먹기(부동산·행운 주사위)', kind: 'A', ready: false },
+  estate: { name: '땅따먹기', kind: 'A', ready: true, min: 2, max: 4 },
   party: { name: '파티 게임(사회자 AI)', kind: 'B', ready: false },
   trpg: { name: 'TRPG(GM 캐릭터)', kind: 'C', ready: false },
 };
@@ -1045,7 +1052,7 @@ function recentRoles(room) {
 export function buildTableMessages({ room, cast, me = '', meNote = '', rel = '', board = '', task, requestType = 'chat', recent = 24, trackers = [], maxBeats = 5, rules = '', korean = false, extra = '' }) {
   const names = cast.map((c) => c.seat.name);
   const vars = { me: me || '나', game: GAMES[room.game]?.name || room.game, names: names.join(', ') };
-  const sys = [PROMPTS.table, GUIDES.talk, GUIDES.play, GUIDES.facts, extra, korean ? GUIDES.korean : ''].filter(Boolean).map((t) => fill(t, vars)).join('\n\n');
+  const sys = [PROMPTS.table, GUIDES.talk, ...(room.game === 'estate' ? ['땅따먹기 개인전. 판정은 엔진만 한다. 선택 요청이면 현재 선택자의 성격과 자산에 맞춰 제시된 id 하나만 choice로 고르고 확정 전에는 의도만 말한다. 미공개 타로와 주사위 결과는 모른다. 예언은 조건부이며 재굴림 후 최종값만 인정한다. 거래나 흥정 금지. 반응은 최근 확정 사건의 당사자를 구분하고 금액과 순위를 추측하지 않는다.'] : [GUIDES.play, GUIDES.facts]), extra, korean ? GUIDES.korean : ''].filter(Boolean).map((t) => fill(t, vars)).join('\n\n');
   const log = room.log.slice(-recent).map((l) => logLine(room, l)).filter(Boolean);
   const NL = '\n';
   // 캐시용 순서만 맞춘다. 최신 카드·권한·기억의 조회를 생략하지 않는다.
@@ -1123,6 +1130,280 @@ export function parseLoose(text) {
 }
 export const cleanSay = (s) => cut(String(s || '').replace(/^["“”']+|["“”']+$/g, ''), 160);
 
+// 땅따먹기 개인전. 금액 단위는 만 원. 모든 선택 대기는 JSON으로 저장된다.
+export const DISTRICTS = ['꽃길','물안개','달시장','솔바람','종탑','노을항','별언덕','구름성'];
+export const ITEMS = ['방어권','패스권','탈출권','운명 변경권'];
+export const TAROT = [
+  ['태양','햇살이 지갑에 내려앉아요.','20만 받기'],
+  ['탑','무너진 담장을 고칠 때예요.','수리비 16만'],
+  ['여황제','가꾼 만큼 수확해요.','내 땅마다 4만 받기'],
+  ['죽음','오래된 터와 이별해요.','무작위 내 땅을 평가액 80%에 매각'],
+  ['황제','새 영토가 손짓해요.','상대 빈터 하나를 기본가 125%에 인수할 기회'],
+  ['연인','작은 정원이 인연을 이어요.','가장 싼 내 땅을 자산이 가장 적은 상대에게 증여'],
+  ['달','짝을 이룬 별에 달빛이 내려요.','다음 합이 짝수면 24만 받기'],
+  ['악마','홀로 남은 눈을 조심해요.','다음 합이 홀수면 20만 잃기'],
+  ['힘','힘찬 발걸음에 복이 따라와요.','다음 합이 9 이상이면 32만 받기'],
+  ['전차','출발 깃발 아래 선물이 있어요.','다음 이동에 출발점 통과·도착 시 20만 더 받기'],
+  ['별','주인 없는 땅에 별이 떨어져요.','다음 도착지가 빈 땅이면 매입가 절반'],
+  ['은둔자','익숙한 길 끝에 보물이 있어요.','다음 도착지가 내 땅이면 무료 한 단계 건설'],
+];
+export const ESTATE_GUIDE = [
+  {t:'20라운드 개인전',lines:['두 주사위 합만큼 이동해요. 출발 광장을 지나거나 도착하면 20만을 받아요. 더블 추가 턴은 없어요.',
+    '시작금 140만에 후순위 한 자리마다 2인 6만, 3인 8만, 4인 10만을 더해요. 최후 생존자 또는 현금과 부동산 합계 1위가 승리해요. 동점은 공동 우승이에요.']},
+  {t:'빈터 → 가게 → 랜드마크',lines:['땅을 사면 다음 방문부터 기본가 절반으로 한 단계씩 지어요. 통행료는 땅값의 30 / 70 / 120%, 지역 독점 시 1.5배예요.',
+    '평가액은 기본가와 건설 원가의 합. 부족하면 평가액 60%로 팔고, 모두 팔아도 모자라면 파산해요. 거래와 협상은 없어요.']},
+  {t:'특수 칸',lines:['낮잠 섬은 다음 한 차례 휴식, 야시장은 12만, 건축제는 무료 한 단계 건설(대상 없으면 10만).',
+    '선물 상자와 시작 시 카드 한 장씩, 최대 세 장. 방어권은 불리한 타로, 패스권은 통행료, 탈출권은 휴식을 막아요. 운명 변경권은 두 주사위를 한 번 다시 굴려요.',
+    '점술소는 선택한 한 장만 공개해요. 예언은 다음 최종 굴림이나 도착 한 번만 적용해요. 마지막 라운드에 뽑은 예언은 10만으로 바뀌어요.']},
+  {t:'타로 점괘',lines:TAROT.map(([name,,effect])=>name+' · '+effect)},
+];
+export const ESTATE_RULES = ESTATE_GUIDE.flatMap(g=>g.lines);
+const landAssets = (s,p)=>s.tiles.filter(t=>t.owner===p.seat);
+export const estateValue = t=>t.base*(1+t.level/2);
+export const estateTotal = (s,p)=>p.out?0:landAssets(s,p).reduce((v,t)=>v+estateValue(t),p.cash);
+export const estatePrice = (s,t)=>Math.round(t.base*(s.up===t.group?1.2:s.down===t.group?0.8:1));
+export function estateRent(s,t,level=t.level){
+  const all=t.owner && s.tiles.every(x=>x.group!==t.group || x.owner===t.owner);
+  return Math.round(estatePrice(s,t)*[0.3,0.7,1.2][level]*(all?1.5:1));
+}
+export function newEstate(seats, settings={}){
+  const labels = DISTRICTS.map((d,i)=>{
+    const v=settings?.districts?.[i];
+    return typeof v==='string' && /^[가-힣a-zA-Z0-9 ·]{1,10}$/.test(v) && v.trim()?v.trim():d;
+  });
+  if(new Set(labels).size!==8) throw Error('지역 이름을 서로 다르게 정해주세요.');
+  const tiles=Array.from({length:32},(_,i)=>{
+    const k=i%8, group=Math.floor(i/8)*2+Number(k>=4);
+    const special=!k?['출발 광장','낮잠 섬','야시장','건축제'][i/8]:
+      k===3||i===7||i===23?'점술소':k===7?'선물 상자':'';
+    return special?{i,name:special}:{i,group,name:labels[group]+' '+(k<3?k:k-3),base:20+4*group,owner:null,level:0};
+  });
+  return {kind:'estate',phase:'ready',turn:0,turns:0,revision:0,round:1,last:null,winner:null,winners:[],
+    market:settings?.market===true,disaster:settings?.disaster===true,labels,tiles,deck:[],
+    players:seats.map(({id})=>({seat:id,cash:0,pos:0,hand:[],omen:null,rest:false,out:false}))};
+}
+export function startEstate(s,rand){
+  s.players.forEach((p,i)=>{p.cash=140+i*(2*s.players.length+2);p.hand=[Math.floor(rand()*4)];});
+  s.phase='roll';
+}
+export const estateActor=s=>s.defender??s.turn;
+const opt=(id,label)=>({id,label});
+export function estateOptions(s){
+  const p=s.players[s.turn], t=s.tiles[p.pos], d=s.deal, money=s.price;
+  const agree=(id,label,skip='다음에')=>[opt(id,label),opt('skip',skip)];
+  switch(s.phase){
+    case 'roll':return p.rest?(p.hand.includes(2)?agree('escape','탈출권 사용','한 차례 쉬기'):[opt('skip','한 차례 쉬기')]):[opt('roll','🎲 주사위 굴리기')];
+    case 'reroll':{
+      const next=s.tiles[(p.pos+s.sum)%32];
+      return agree('again','운명 변경권 사용','이대로 이동 · '+next.name+(next.owner&&next.owner!==p.seat?' 통행료 '+estateRent(s,next)+'만':'')+(p.pos+s.sum>=32?' · 월급 20만':''));
+    }
+    case 'tarot':return s.deck.slice(0,3).map((_,i)=>opt(String(i), (i+1)+'번 카드'));
+    case 'buy':case 'build':{
+      const buy=s.phase==='buy';
+      const post=buy?{...t,owner:p.seat}:t;
+      return agree('yes',(buy?'매입':t.level?'랜드마크':'가게 짓기')+' '+money+'만 · 잔액 '+(p.cash-money)+'만 · 통행료 '+estateRent(s,post,buy?0:t.level+1)+'만');
+    }
+    case 'pass':return agree('use','패스권 사용','통행료 '+money+'만 내기');
+    case 'defend':return agree('use','방어권 사용',TAROT[d.card][0]+' 효과 받기');
+    case 'take':return agree('yes',s.tiles[d.tile].name+' 인수 '+d.amount+'만 · 잔액 '+(p.cash-d.amount)+'만');
+    case 'festival':return landAssets(s,p).filter(x=>x.level<2).map(x=>opt(String(x.i),x.name+' 무료 건설 · 통행료 '+estateRent(s,x,x.level+1)+'만'));
+    case 'sell':return landAssets(s,p).map(x=>opt(String(x.i),x.name+' 처분 +'+Math.round(estateValue(x)*0.6)+'만'));
+    case 'discard':return p.hand.map((v,i)=>opt(String(i),ITEMS[v]+' 버리기'));
+    default:return [];
+  }
+}
+export function estateAuto(s,rand){
+  const options=estateOptions(s),p=s.players[s.turn];
+  if(s.phase==='tarot')return options[Math.floor(rand()*options.length)];
+  if(s.phase==='reroll'){
+    const t=s.tiles[(p.pos+s.sum)%32];
+    return options[Number(!(t.i===8 || (t.owner&&t.owner!==p.seat&&estateRent(s,t)>=20) || (p.omen===7&&s.sum%2)))];
+  }
+  if(['buy','build','take'].includes(s.phase))return options[Number(p.cash-(s.phase==='take'?s.deal.amount:s.price)<15)];
+  if(s.phase==='sell')return options.sort((a,b)=>estateValue(s.tiles[a.id])-estateValue(s.tiles[b.id]))[0];
+  if(s.phase==='festival')return options.at(-1);
+  return options[0];
+}
+
+// 선택 하나를 적용하고 다음 입력이 필요한 지점까지 확정한다. 미공개 덱은 서버에만 둔다.
+export function estateStep(s,id,rand,name=x=>x){
+  const choice=estateOptions(s).find(o=>o.id===id);
+  if(!choice)throw Error('현재 선택할 수 없는 행동이에요.');
+  const p=s.players[s.turn], player=seat=>s.players.find(q=>q.seat===seat);
+  const actor=s.players[estateActor(s)],events=[],pick=list=>list[Math.floor(rand()*list.length)];
+  const say=text=>events.push(text), who=name(p.seat), tile=()=>s.tiles[p.pos];
+  const use=(q,i)=>{q.hand.splice(q.hand.indexOf(i),1);say(name(q.seat)+' '+ITEMS[i]+' 사용');};
+  const clear=t=>{t.owner=null;t.level=0;};
+  const build=t=>{t.level++;say(who+' '+t.name+'에 '+(t.level===1?'가게':'랜드마크')+' 건설 · 통행료 '+estateRent(s,t)+'만');};
+  function end(){
+    s.turns++;
+    delete s.price;delete s.deal;delete s.defender;
+    const live=s.players.filter(q=>!q.out);
+    let next=s.players.findIndex((q,i)=>!q.out&&i>s.turn);
+    if(live.length===1 || (next<0&&s.round===20)){
+      const max=Math.max(...live.map(q=>estateTotal(s,q)));
+      s.winners=live.filter(q=>estateTotal(s,q)===max).map(q=>q.seat);
+      s.winner=s.players.findIndex(q=>q.seat===s.winners[0]);
+      s.phase='over';say(s.winners.map(name).join('·')+' 승리 · 자산 '+max+'만');return;
+    }
+    if(next<0){
+      next=s.players.findIndex(q=>!q.out);s.round++;
+      if(s.market&&s.round%4===0){
+        s.up=Math.floor(rand()*8);s.down=(s.up+1+Math.floor(rand()*7))%8;
+        say('시세 · '+s.labels[s.up]+' +20% / '+s.labels[s.down]+' −20%');
+      }
+      if(s.disaster&&s.round%6===0){
+        const g=Math.floor(rand()*8),damaged=s.tiles.filter(t=>t.group===g&&t.level);
+        for(const t of damaged)t.level--;
+        say('폭풍 · '+s.labels[g]+' 건물 '+damaged.length+'곳 한 단계 하락');
+      }
+    }
+    s.turn=next;s.phase='roll';
+  }
+  function settle(){
+    const {amount,to,after}=s.debt;
+    if(p.cash<amount&&landAssets(s,p).length){s.phase='sell';say(who+' 현금 부족 · '+(amount-p.cash)+'만 더 필요');return;}
+    const paid=Math.min(p.cash,amount);
+    p.cash-=paid;if(to)player(to).cash+=paid;
+    say(who+' → '+(to?name(to):'은행')+' '+paid+'만 지급');
+    delete s.debt;
+    if(paid<amount){p.out=true;say(who+' 파산');return end();}
+    if(after)return move();
+    end();
+  }
+  function charge(amount,to=null,after=false){s.debt={amount,to,after};settle();}
+  function resolve(blocked=false){
+    const d=s.deal,t=s.tiles[d.tile];
+    delete s.deal;delete s.defender;
+    if(blocked){say('타로 효과 방어 성공');return d.card===7?move():end();}
+    if(d.card===1||d.card===7)return charge(d.amount,null,d.card===7);
+    if(d.card===3){clear(t);p.cash+=d.amount;say(who+' '+t.name+' 매각 +'+d.amount+'만');}
+    if(d.card===4){p.cash-=d.amount;player(t.owner).cash+=d.amount;say(who+' '+name(t.owner)+'에게서 '+t.name+' 인수 '+d.amount+'만');t.owner=p.seat;}
+    if(d.card===5){t.owner=d.to;say(who+' → '+name(d.to)+' '+t.name+' 증여');}
+    end();
+  }
+  function defend(d){
+    s.deal=d;
+    const target=d.card===4?player(s.tiles[d.tile].owner):p;
+    if(!target.hand.includes(0))return resolve();
+    s.defender=s.players.indexOf(target);s.phase='defend';
+    say(name(target.seat)+' 방어 선택 · '+TAROT[d.card][0]+' '+(s.tiles[d.tile]?.name||'')+(d.amount?' '+d.amount+'만':''));
+  }
+  function tarot(a){
+    s.card=a;say(who+' 점술소 「'+TAROT[a][0]+'」 · '+TAROT[a][2]);
+    if(a>=6){
+      if(s.round===20){p.cash+=10;say('마지막 예언 대신 10만 획득');}
+      else p.omen=a;
+      return end();
+    }
+    const mine=landAssets(s,p);
+    if(a===0||a===2){const bonus=a===0?20:4*mine.length;p.cash+=bonus;say(who+' +'+bonus+'만');return end();}
+    if(a===1)return defend({card:a,amount:16});
+    if(a===3&&mine.length){const t=pick(mine);return defend({card:a,tile:t.i,amount:Math.round(estateValue(t)*0.8)});}
+    if(a===4){
+      const t=pick(s.tiles.filter(x=>x.owner&&x.owner!==p.seat&&!x.level));
+      if(t&&p.cash>=t.base*1.25){s.deal={card:a,tile:t.i,amount:t.base*1.25};s.phase='take';say(name(t.owner)+' 소유 '+t.name+' 인수 기회');return;}
+    }
+    if(a===5&&mine.length){
+      const to=s.players.filter(q=>q!==p&&!q.out).sort((x,y)=>estateTotal(s,x)-estateTotal(s,y))[0];
+      return defend({card:a,tile:mine.sort((x,y)=>estateValue(x)-estateValue(y))[0].i,to:to.seat});
+    }
+    say('적용 가능한 대상 없음');end();
+  }
+  function move(){
+    const o=p.omen;p.omen=null;
+    const pass=p.pos+s.sum>=32;
+    p.pos=(p.pos+s.sum)%32;
+    const t=tile();
+    say(who+' '+t.name+' 도착');
+    if(pass){p.cash+=20;say('출발 광장 월급 +20만');}
+    if(o!=null){
+      const hit=({6:s.sum%2===0,8:s.sum>=9,9:pass,10:t.base&&!t.owner,11:t.owner===p.seat&&t.level<2})[o];
+      say(TAROT[o][0]+(hit?' 예언 실현':' 예언 불발'));
+      if(hit&&o<10){const b=o===6?24:o===8?32:20;p.cash+=b;say(who+' +'+b+'만');}
+    }
+    if(t.base){
+      if(t.owner&&t.owner!==p.seat){
+        s.price=estateRent(s,t);say(name(t.owner)+' 소유 · 통행료 '+s.price+'만');
+        if(p.hand.includes(1)){s.phase='pass';return;}
+        return charge(s.price,t.owner);
+      }
+      if(t.level===2)return end();
+      if(t.owner&&o===11){build(t);return end();}
+      s.price=t.owner?t.base/2:Math.round(estatePrice(s,t)/(o===10?2:1));
+      if(p.cash>=s.price){s.phase=t.owner?'build':'buy';return;}
+      say('현금 부족으로 통과');
+    }else if(t.name==='점술소'){
+      if(!s.deck.length){
+        const pool=TAROT.map((_,i)=>i);
+        while(pool.length)s.deck.push(pool.splice(Math.floor(rand()*pool.length),1)[0]);
+      }
+      s.phase='tarot';return;
+    }else if(t.name==='선물 상자'){
+      const gift=Math.floor(rand()*4);p.hand.push(gift);say(who+' '+ITEMS[gift]+' 획득');
+      if(p.hand.length>3){s.phase='discard';return;}
+    }else if(t.i===8){p.rest=true;say('다음 차례 휴식');}
+    else if(t.i===16){p.cash+=12;say('야시장 +12만');}
+    else if(t.i===24){
+      if(landAssets(s,p).some(x=>x.level<2)){s.phase='festival';return;}
+      p.cash+=10;say('건축제 +10만');
+    }
+    end();
+  }
+  function commitRoll(){
+    if(p.omen===7){
+      p.omen=null;say(s.sum%2?'악마 예언 실현':'악마 예언 불발');
+      if(s.sum%2)return defend({card:7,amount:20});
+    }
+    move();
+  }
+  function roll(first){
+    s.dice=[1+Math.floor(rand()*6),1+Math.floor(rand()*6)];s.sum=s.dice[0]+s.dice[1];
+    say(who+' 주사위 '+s.dice.join(' + ')+' = '+s.sum);
+    if(first&&p.hand.includes(3)){s.phase='reroll';return;}
+    commitRoll();
+  }
+  s.revision++;
+  switch(s.phase){
+    case 'roll':
+      s.card=null;s.dice=null;p.rest=false;
+      if(id==='skip'){say(who+' 낮잠 섬 휴식');end();break;}
+      if(id==='escape')use(p,2);
+      roll(true);break;
+    case 'reroll':if(id==='again'){use(p,3);roll(false);}else commitRoll();break;
+    case 'tarot':tarot(s.deck.splice(Number(id),1)[0]);break;
+    case 'defend':if(id==='use')use(actor,0);resolve(id==='use');break;
+    case 'take':if(id==='yes')defend(s.deal);else{say(who+' 인수 포기');end();}break;
+    case 'pass':if(id==='use'){use(p,1);end();}else charge(s.price,tile().owner);break;
+    case 'buy':case 'build':
+      if(id==='yes'){
+        p.cash-=s.price;
+        if(s.phase==='buy'){tile().owner=p.seat;say(who+' '+tile().name+' 매입 '+s.price+'만');}
+        else {build(tile());say('건설비 '+s.price+'만');}
+      }else say(who+' '+tile().name+' 통과');
+      end();break;
+    case 'festival':build(s.tiles[id]);end();break;
+    case 'discard':say(who+' '+choice.label);p.hand.splice(Number(id),1);end();break;
+    case 'sell':{
+      const t=s.tiles[id];p.cash+=Math.round(estateValue(t)*0.6);clear(t);say(who+' '+choice.label);settle();break;
+    }
+  }
+  s.last={type:'estate',seat:actor.seat,text:events.join(' · ')};
+  return s.last;
+}
+export function estateBoardText(s,name){
+  if(s.phase==='ready')return '시작 전 · 순서 미정';
+  const scores=s.players.map(p=>estateTotal(s,p));
+  return [s.round+'/20라운드 · '+(s.phase==='over'?s.winners.map(name).join('·')+' 승리':name(s.players[estateActor(s)].seat)+' 선택 대기'),
+    ...s.players.map((p,i)=>name(p.seat)+' '+(p.out?'파산':
+      (1+scores.filter(x=>x>scores[i]).length)+'위 · '+s.tiles[p.pos].name+' 현금 '+p.cash+'만 총자산 '+scores[i]+'만 · 소유 '+(landAssets(s,p).map(x=>x.name+'('+x.level+'단계)').join(',')||'없음')+
+      (p.omen!=null?' · 예언 '+TAROT[p.omen][2]:'')+(p.rest?' · 휴식 예정':''))),
+    s.phase==='defend'?name(s.players[s.defender].seat)+' 방어권 결정 중 · 원래 차례 '+name(s.players[s.turn].seat):'',
+    s.debt?'지급액 '+s.debt.amount+'만, 부족 '+(s.debt.amount-s.players[s.turn].cash)+'만':'',
+    s.up!=null?'시세 '+s.labels[s.up]+' +20% / '+s.labels[s.down]+' -20%':'',
+    s.last?.text].filter(Boolean).join('\n');
+}
+
 
 // 투게더 백엔드. 2026-12-08 Claude.
 // 방은 채팅 밖에 있다: rooms/<방 id>.json(한 방) + rooms/index.json(목록·기억 묶음, 본편 주입용). 방은 출처 채팅(originChatId)만 기억한다.
@@ -1184,7 +1465,8 @@ const indexEntry = (room) => ({
 });
 function statusLine(room) {
   const st = room.state;
-  if (room.game !== 'yut' || !st) return '';
+  if (!st) return '';
+  if (room.game==='estate' && st.phase!=='ready')return st.phase==='over'?outcome(room):st.round+'/20라운드 · '+seatName(room,actorId(st))+' 선택';
   if (st.phase === 'ready') return '준비 중 · 선공 미정';
   if (st.winner != null) return `${seatName(room, st.players[st.winner].seat)} 승리`;
   const done = st.players.map((p) => `${seatName(room, p.seat)} ${p.pos.filter((x) => x === 'done').length}/${st.pieces}`);
@@ -1193,10 +1475,12 @@ function statusLine(room) {
 function outcome(room) {
   const st = room.state;
   if (st?.phase === 'ready') return '시작 전에 방을 닫음';
+  if(st?.winners?.length)return st.winners.map(id=>seatName(room,id)).join('·')+' 승리';
   return st?.winner != null ? `${seatName(room, st.players[st.winner].seat)} 승리` : '도중에 끝냄';
 }
 function resultText(room) {
   const st = room.state;
+  if(room.game==='estate'&&st)return outcome(room)+' · '+st.players.map(p=>seatName(room,p.seat)+' '+(p.out?'파산':estateTotal(st,p)+'만')).join(', ');
   if (room.game === 'yut' && st) {
     const rank = st.players.map((p) => ({ n: seatName(room, p.seat), d: p.pos.filter((x) => x === 'done').length })).sort((a, b) => b.d - a.d);
     return `${outcome(room)} (난 말: ${rank.map((x) => `${x.n} ${x.d}`).join(', ')})`;
@@ -1262,7 +1546,7 @@ export function start(api, opts = {}) {
 
   // ── 본편 채팅에 흔적 남기기(0.10): 방을 닫으면 출처 채팅에 「게임 · 승자 · 기억 주입 · 시간」 한 덩어리.
   // AI에게서 숨김(setMessageHidden) — 기억은 인터셉터의 <together>로만 들어간다. 실패해도 마무리는 그대로.
-  const winnerOf = (room) => (room.game === 'yut' && room.state?.winner != null ? seatName(room, room.state.players[room.state.winner].seat) : '');
+  const winnerOf = (room) => room.state?.winners?.map(id=>seatName(room,id)).join('·') || (room.game === 'yut' && room.state?.winner != null ? seatName(room, room.state.players[room.state.winner].seat) : '');
   // 호출자가 방 잠금을 유지한다. 중복 마무리도 같은 흔적을 본다.
   const leaveTrace = async (room, user) => {
     try {
@@ -1454,13 +1738,13 @@ export function start(api, opts = {}) {
       }
       let rel = '';
       if (room.originChatId) rel = relOf(storyNow(await chatMessages(room.originChatId)).rel, room.seats.map((s) => s.name));
-      const board = room.game === 'yut' && room.state ? yutBoardText(room.state, nameList(room), curSeat(room)?.name) : '';
+      const board = room.game==='estate'?estateBoardText(room.state,id=>seatName(room,id)):room.game === 'yut' && room.state ? yutBoardText(room.state, nameList(room), curSeat(room)?.name) : '';
       const allNames = room.seats.map((s) => s.name);
       const habit = ais.map((s) => { const h = sayHabits(room.log.filter((l) => l.kind === 'say' && l.seat === s.id).slice(-12), allNames); return h.length ? `${s.name} ${h.join(' ')}` : ''; }).filter(Boolean);
       if (habit.length) task = `${task}\n말버릇 주의 — 최근 대사에 너무 자주 나온 말(이번엔 쓰지 말고 다른 표현·다른 화제로): ${habit.join(' / ')}`;
       const msgs = buildTableMessages({
         room, cast, me: me?.name || '나', meNote: await personaNote(room, user), rel,
-        board, rules: rulesBlock(room.game === 'yut' ? yutRules(room) : [], room.rules),
+        board, rules: rulesBlock(room.game === 'yut' ? yutRules(room) : ESTATE_RULES, room.rules),
         task, requestType: chooser ? 'choice' : requestType, recent: settings.recent, trackers: visibleTrackers(room.trackers, null), maxBeats,
         korean: await koreanOn(user, settings),
         extra: await pickedText(user, settings, 'talk', { me: me?.name || '', names: ais.map((s) => s.name).join(', ') }),
@@ -1494,7 +1778,7 @@ export function start(api, opts = {}) {
       const valid = [];
       for (const b of all) {
         if (chooser && b.seat !== chooser.id) continue;
-        const checks = { nums, results, standing, speaker: seatName(room, b.seat) };
+        const checks = room.game==='estate'?{}:{ nums, results, standing, speaker: seatName(room, b.seat) };
         if (beatFits(b, checks) && sceneFits(room, b.act + ' ' + b.say, b.seat)) { valid.push(b); continue; }
         // 잘못된 뒷말만 붙은 경우 독립된 첫 반응은 살린다. 없던 대사는 만들지 않는다.
         const first = b.say?.match(/^(.{2,80}?[.!?]+)(?=\s+\S)/)?.[1];
@@ -1690,6 +1974,43 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
       if (currentIssue(room)) return;
     }
   };
+  function recordEstate(room,id,why=''){
+    const st=room.state;
+    const ev=estateStep(st,id,secureRand,x=>seatName(room,x));
+    // 연출에 필요한 공개 정보만 기록한다. 덱과 상대 패는 기록하지 않는다.
+    const {revision,turn,round,phase,dice,sum,card,defender,winners,up,down,debt}=st;
+    const estate={revision,turn,round,phase,dice,sum,card,defender:defender??null,winners,up,down,debt,
+      players:st.players.map(p=>({...p,hand:p.seat==='me'?[...p.hand]:[]})),
+      plots:Object.fromEntries(st.tiles.filter(t=>t.owner).map(t=>[t.i,[t.owner,t.level]]))};
+    logPush(room,{kind:phase==='over'?'win':'game',text:ev.text,seat:ev.seat,ev:{type:'estate',estate},why});
+    return ev.text;
+  }
+  function estateReaction(st,text,settings){
+    const T=talkOf(settings);
+    if(!T.turn || (!/승리|파산|증여|인수|매각|예언 실현|폭풍|지급/.test(text) && !(st.phase==='roll'&&secureRand()<T.react)))return null;
+    return {task:'[결과 반응] 방금 확정된 사건에 짧게 반응한다. 선택이나 해설은 하지 않는다. '+text,revision:st.revision,max:Math.min(2,T.turn)};
+  }
+  async function estateTurn(room,user,settings,beat){
+    const st=room.state, turns=st.turns;
+    while(st.turns===turns && st.phase!=='over'){
+      const seat=curSeat(room);
+      if(!seat||seat.me)return;
+      const choices=estateOptions(st);
+      let pick,why='';
+      if(choices.length>1&&talkOf(settings).turn){
+        const task=seat.name+'의 차례. 본인만 결정한다. 아직 실행 전이다. 가능한 행동 하나의 id와 why를 쓰고 본인 의도만 말한다.\n'+choices.map(o=>o.id+' = '+o.label).join('\n');
+        const sc=await tableScene(room,user,settings,task,{chooser:seat,maxBeats:1,defer:true});
+        if(sc.issue){room.aiIssue=sc.issue;return;}
+        noteDropped(room,sc.dropped);
+        pick=choices.find(o=>o.id===sc.choice);
+        if(pick){why=sc.why;logBeats(room,sc.beats);}
+      }
+      pick??=estateAuto(st,secureRand);
+      const text=recordEstate(room,pick.id,why);
+      await beat(estateReaction(st,text,settings));
+      if(currentIssue(room))return;
+    }
+  }
   const runAI = (roomId, user) => {
     const key = `${user}:${roomId}`;
     if (running.has(key)) return;
@@ -1705,8 +2026,8 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
           if (pr) { pendingReact.delete(key); await sideScene(roomId, user, settings, pr.task, { requestType: 'reaction', maxBeats: pr.max, expectedRevision: pr.revision }); }
           const stop = await serial(`room:${user}:${roomId}`, async () => {
             const room = await loadRoom(roomId, user);
-            if (!room || room.status !== 'open' || room.game !== 'yut' || !room.state) { pendingReact.delete(key); return true; }
-            if (currentIssue(room) || !['throw', 'move'].includes(room.state.phase)) return true;
+            if (!room || room.status !== 'open' || !room.state) { pendingReact.delete(key); return true; }
+            if (currentIssue(room) || ['ready','over'].includes(room.state.phase)) return true;
             const seat = curSeat(room);
             if (!seat || seat.me) return true;
             const beat = async reaction => {
@@ -1719,7 +2040,8 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
               await saveRoom(room, user);
               push(user, roomId);
             };
-            await aiTurn(room, user, settings, beat);
+            if(room.game==='estate')await estateTurn(room,user,settings,beat);
+            else await aiTurn(room, user, settings, beat);
             await maybeFlow(room, user, settings);
             await saveRoom(room, user);
             return !!currentIssue(room) || settings.autoRun === 'step';
@@ -1749,11 +2071,12 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
     const names = st ? nameList(room) : [];
     return {
       ...visible,
+      ...(room.game==='estate'?{state:{...st,deck:undefined,players:st.players.map(p=>p.seat===me?.id?p:{...p,hand:[]})}}:{}),
       aiPending: pending,
       aiIssue: issue ? { id:issue.id, kind:issue.kind, code:issue.code } : null,
       log: room.log.slice(-200),
       myTurn,
-      options: myTurn && st.phase === 'move' ? yutOptions(st).map((o) => ({ ...o, label: optionLabel(o, names) })) : [],
+      options: myTurn && room.game==='estate'?estateOptions(st):myTurn && st.phase === 'move' ? yutOptions(st).map((o) => ({ ...o, label: optionLabel(o, names) })) : [],
       running: running.has(`${user}:${room.id}`),
       thinking: thinking.get(`${user}:${room.id}`) || '',
       statusLine: statusLine(room),
@@ -1799,7 +2122,7 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
       }
       return { room: publicRoom(room, user) };
     },
-    async open({ chatId, game = 'yut', seats = [], pieces = 4, title = '', mode = 'solo', groups = [], stake = null, orderMethod = 'd20' }, user) {
+    async open({ chatId, game = 'yut', estate = {}, seats = [], pieces = 4, title = '', mode = 'solo', groups = [], stake = null, orderMethod = 'd20' }, user) {
       if (!GAMES[game]?.ready) throw new Error('아직 준비 중인 게임이에요.');
       if (!validChat(chatId)) throw new Error('채팅을 연 뒤에 방을 열 수 있어요.');
       const chat = await api.chats.get(chatId, user);
@@ -1814,14 +2137,20 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
       if (picked.length + 1 > g.max) throw new Error(`${g.name}은(는) 최대 ${g.max}명이에요.`);
       const seatList = [cleanSeat({ id: 'me', name: nickOf(persona) || persona?.name || '나', personaId: persona?.id || '', me: true, color: SEAT_COLORS[0] }, 0), ...picked.map((c, i) => cleanSeat({ id: `s${i + 1}`, name: c.name, characterId: c.characterId, color: SEAT_COLORS[(i + 1) % SEAT_COLORS.length] }, i + 1))];
       if (typeof orderMethod !== 'string' || !Object.hasOwn(ORDER_METHODS, orderMethod)) throw new Error('선공 방식을 확인해 주세요.');
+      if(game==='estate'&&mode!=='solo')throw Error('땅따먹기는 개인전이에요.');
       const sides = formSides(seatList, mode, groups);
       if (mode !== 'solo') sides.forEach((side, i) => {
         for (const id of side.members) seatList.find(s => s.id === id).color = SEAT_COLORS[i];
       });
       const now = storyNow(await chatMessages(chatId));
       const room = cleanRoom({ id: rid('r'), game, stake, title: str(title, 80) || `${g.name}`, originChatId: chatId, originChatName: chat.name || '', seats: seatList, story: { startAt: now.time, place: now.place } });
-      room.state = { ...newYut(sides, pieces, mode), orderMethod, phase: 'ready' };
-      logPush(room, { kind: 'sys', text: `${room.title} 준비 중 — ${modeName(room.state)} · ${nameList(room).join(' / ')}, 말 ${room.state.pieces}개씩${now.place ? ` · ${now.place}` : ''}` });
+      if(game==='estate'){
+        room.state={...newEstate(seatList,estate),orderMethod};
+        logPush(room,{kind:'sys',text:room.title+' 준비 중 · 개인전 · '+nameList(room).join(' / ')});
+      }else{
+        room.state = { ...newYut(sides, pieces, mode), orderMethod, phase: 'ready' };
+        logPush(room, { kind: 'sys', text: `${room.title} 준비 중 — ${modeName(room.state)} · ${nameList(room).join(' / ')}, 말 ${room.state.pieces}개씩${now.place ? ` · ${now.place}` : ''}` });
+      }
       if (room.stake) logPush(room, { kind: 'sys', text: stakeText(room) });
       await serial(`room:${user}:${room.id}`, () => saveRoom(room, user));
       return { room: publicRoom(room, user) };
@@ -1835,7 +2164,8 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
         const order = decideOrder(st.players, st.orderMethod, picks, secureRand);
         st.players = order.map(e => e.player);
         st.orderRolls = order.map(e => e.rolls);
-        st.phase = 'throw';
+        if(room.game==='estate')startEstate(st,secureRand);
+        else st.phase = 'throw';
         st.revision++;
         const summary = nameList(room).map((name, i) => st.orderRolls[i].length ? name + '(' + st.orderRolls[i].join('·') + ')' : name).join(' → ');
         logPush(room, { kind: 'sys', text: `선공 결정 · ${ORDER_METHODS[st.orderMethod]} · ${summary} — ${curSeat(room).name}부터 시작` });
@@ -1845,6 +2175,22 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
       });
       // 선공 결과를 확인한 뒤 첫 던지기 또는 다음 버튼으로 본판 진입.
       return { room: publicRoom(room, user) };
+    },
+    async estate({roomId,revision,optId},user){
+      const settings=await loadSettings(user);
+      const room=await withRoom(roomId,user,async r=>{
+        const s=r.state;
+        if(r.game!=='estate'||r.status!=='open'||!curSeat(r)?.me||revision==null)throw Error('현재 선택할 수 없어요.');
+        checkRevision(s,revision);
+        const text=recordEstate(r,optId);
+        await saveRoom(r,user);
+        push(user,roomId);
+        const reaction=estateReaction(s,text,settings);
+        if(reaction)pendingReact.set(user+':'+roomId,reaction);
+        return r;
+      });
+      runAI(roomId,user);
+      return {room:publicRoom(room,user)};
     },
     async throw({ roomId, revision }, user) {
       const room = await withRoom(roomId, user, async (room) => {
@@ -1897,7 +2243,7 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
         await saveRoom(room, user); push(user, room.id);
         const st = room.state;
         expectedRevision = st?.revision ?? 0;
-        aiTurnNow = !!(room.status === 'open' && st && ['throw', 'move'].includes(st.phase) && !(st.orderRolls && !st.last) && !curSeat(room)?.me);
+        aiTurnNow = !!(room.status === 'open' && st && !['ready','over'].includes(st.phase) && !(st.orderRolls && !st.last) && !curSeat(room)?.me);
         wantGo = aiTurnNow && PROCEED_RE.test(t);
         if (room.status === 'open' && T.chat && !(wantGo && PURE_PROCEED_RE.test(t))) {
           const { named, group } = chatFocus(room, t);
@@ -1928,7 +2274,7 @@ ${named.length ? `${named.map((s) => s.name).join(', ')}은(는) 불렸으니 �
           const issue = currentIssue(room) || recoverable(room);
           if (!issue || !issueId || issue.id !== issueId) throw new Error('이미 처리했거나 판이 바뀐 응답이에요.');
           if (issue.kind === 'choice') {
-            if (room.state.phase !== 'move' || curSeat(room)?.me) throw new Error('선택 차례가 바뀌었어요.');
+            if ((room.game!=='estate' && room.state.phase !== 'move') || curSeat(room)?.me) throw new Error('선택 차례가 바뀌었어요.');
             room.aiIssue = null; await saveRoom(room,user);
           }
           return issue;

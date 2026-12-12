@@ -222,6 +222,7 @@ export function shuffleSeats(seats, rand) {
 export const sideMembers = p => p.members || [p.seat];
 export const actorId = st => {
   if (st.phase === 'ready') return null;
+  if (st.kind === 'estate') return st.players[st.defender ?? st.turn].seat;
   const ids = sideMembers(st.players[st.turn]);
   return ids[(st.round - 1) % ids.length];
 };
@@ -273,7 +274,7 @@ export function stakeText(room, finished = false) {
   const term = `「${stake.text}」`;
   if (state?.winner == null) return finished ? '승부 없이 종료 · 내기 무효' :
     `내기 · ${STAKES[stake.kind]} · ${term}`;
-  const winners = sideMembers(state.players[state.winner]);
+  const winners = state.winners?.length ? state.winners : sideMembers(state.players[state.winner]);
   const beneficiaries = winners.map(id => seatName(room, id)).join('·');
   const others = room.seats.filter(s => !winners.includes(s.id)).map(s => s.name).join('·');
   if (stake.kind === 'right') return `우승자 권리(미사용) · ${beneficiaries} — ${term}`;
@@ -641,6 +642,12 @@ export function sceneFits(room, text, speaker = '') {
   if (count && !/팀|우리끼리|빼고|다음 판/.test(text) && (number[count[1]] || parseInt(count[1],10)) !== room.seats.length) return false;
   if (/인원(?:이|은)?\s*홀수/.test(text) && room.seats.length % 2 === 0) return false;
   const st = room.state;
+  if (room.game==='estate' && st?.players && speaker) {
+    const me=st.players.find(p=>p.seat===speaker);
+    const claim=text.match(/(?:내|제) (?:현금|잔액)(?:이|은)?(?: 지금)? (\d+)만(?: 원)?(?:이야|이에요| 남았|밖에 없)/);
+    if(claim && me && Number(claim[1])!==me.cash)return false;
+    if(/(?:더블|같은 눈).{0,6}(?:이니까|이라서|나와서) (?:한 번 더|또 굴)/.test(text))return false;
+  }
   if (!st?.players || room.game !== 'yut') return true;
   const resultWord = /(?:^|[\s“"'(,.!?])(?:윷|모|빽도|걸|개|도|결과)(?:은|는|을|를|부터)?(?=\s|$)/;
   const bank = /(?:아껴|아끼|아낄|이월|킵해|저장해|묵혀|다음 (?:턴|차례|바퀴).{0,6}(?:쓰|쓸)|나중에.{0,4}(?:쓰|쓸))/;
@@ -764,7 +771,7 @@ export const PURE_PROCEED_RE = /^\s*(다음|ㄱ+|고고|go|진행|계속|넘겨|
 
 export const GAMES = {
   yut: { name: '윷놀이', kind: 'A', ready: true, min: 2, max: 4 },
-  estate: { name: '땅따먹기(부동산·행운 주사위)', kind: 'A', ready: false },
+  estate: { name: '땅따먹기', kind: 'A', ready: true, min: 2, max: 4 },
   party: { name: '파티 게임(사회자 AI)', kind: 'B', ready: false },
   trpg: { name: 'TRPG(GM 캐릭터)', kind: 'C', ready: false },
 };
@@ -1045,7 +1052,7 @@ function recentRoles(room) {
 export function buildTableMessages({ room, cast, me = '', meNote = '', rel = '', board = '', task, requestType = 'chat', recent = 24, trackers = [], maxBeats = 5, rules = '', korean = false, extra = '' }) {
   const names = cast.map((c) => c.seat.name);
   const vars = { me: me || '나', game: GAMES[room.game]?.name || room.game, names: names.join(', ') };
-  const sys = [PROMPTS.table, GUIDES.talk, GUIDES.play, GUIDES.facts, extra, korean ? GUIDES.korean : ''].filter(Boolean).map((t) => fill(t, vars)).join('\n\n');
+  const sys = [PROMPTS.table, GUIDES.talk, ...(room.game === 'estate' ? ['땅따먹기 개인전. 판정은 엔진만 한다. 선택 요청이면 현재 선택자의 성격과 자산에 맞춰 제시된 id 하나만 choice로 고르고 확정 전에는 의도만 말한다. 미공개 타로와 주사위 결과는 모른다. 예언은 조건부이며 재굴림 후 최종값만 인정한다. 거래나 흥정 금지. 반응은 최근 확정 사건의 당사자를 구분하고 금액과 순위를 추측하지 않는다.'] : [GUIDES.play, GUIDES.facts]), extra, korean ? GUIDES.korean : ''].filter(Boolean).map((t) => fill(t, vars)).join('\n\n');
   const log = room.log.slice(-recent).map((l) => logLine(room, l)).filter(Boolean);
   const NL = '\n';
   // 캐시용 순서만 맞춘다. 최신 카드·권한·기억의 조회를 생략하지 않는다.

@@ -1,3 +1,4 @@
+import { newEstate, startEstate, estateStep, estateOptions, estateAuto, estateTotal, estateBoardText, ESTATE_RULES } from './estate.js';
 import {
   clampInt, str, rid, cut, SEAT_COLORS, GAMES, MEMORY_MODES, storyNow, relOf, storyCastOf, fmtLabel, fmtHM, fmtSpan,
   optionBrief, ORDER_METHODS, decideOrder, newYut, yutOptions, optionLabel, castCard, isCnModel, cleanPresetPick, usableBlock, presetText, traceText, applyThrow, applyMove, yutAuto, yutBoardText, yutEventText, throwSticks, nodeName, actRepeats, nickOf, yutStanding, freshFlow, sayHabits, toGo,
@@ -66,7 +67,8 @@ const indexEntry = (room) => ({
 });
 function statusLine(room) {
   const st = room.state;
-  if (room.game !== 'yut' || !st) return '';
+  if (!st) return '';
+  if (room.game==='estate' && st.phase!=='ready')return st.phase==='over'?outcome(room):st.round+'/20라운드 · '+seatName(room,actorId(st))+' 선택';
   if (st.phase === 'ready') return '준비 중 · 선공 미정';
   if (st.winner != null) return `${seatName(room, st.players[st.winner].seat)} 승리`;
   const done = st.players.map((p) => `${seatName(room, p.seat)} ${p.pos.filter((x) => x === 'done').length}/${st.pieces}`);
@@ -75,10 +77,12 @@ function statusLine(room) {
 function outcome(room) {
   const st = room.state;
   if (st?.phase === 'ready') return '시작 전에 방을 닫음';
+  if(st?.winners?.length)return st.winners.map(id=>seatName(room,id)).join('·')+' 승리';
   return st?.winner != null ? `${seatName(room, st.players[st.winner].seat)} 승리` : '도중에 끝냄';
 }
 function resultText(room) {
   const st = room.state;
+  if(room.game==='estate'&&st)return outcome(room)+' · '+st.players.map(p=>seatName(room,p.seat)+' '+(p.out?'파산':estateTotal(st,p)+'만')).join(', ');
   if (room.game === 'yut' && st) {
     const rank = st.players.map((p) => ({ n: seatName(room, p.seat), d: p.pos.filter((x) => x === 'done').length })).sort((a, b) => b.d - a.d);
     return `${outcome(room)} (난 말: ${rank.map((x) => `${x.n} ${x.d}`).join(', ')})`;
@@ -144,7 +148,7 @@ export function start(api, opts = {}) {
 
   // ── 본편 채팅에 흔적 남기기(0.10): 방을 닫으면 출처 채팅에 「게임 · 승자 · 기억 주입 · 시간」 한 덩어리.
   // AI에게서 숨김(setMessageHidden) — 기억은 인터셉터의 <together>로만 들어간다. 실패해도 마무리는 그대로.
-  const winnerOf = (room) => (room.game === 'yut' && room.state?.winner != null ? seatName(room, room.state.players[room.state.winner].seat) : '');
+  const winnerOf = (room) => room.state?.winners?.map(id=>seatName(room,id)).join('·') || (room.game === 'yut' && room.state?.winner != null ? seatName(room, room.state.players[room.state.winner].seat) : '');
   // 호출자가 방 잠금을 유지한다. 중복 마무리도 같은 흔적을 본다.
   const leaveTrace = async (room, user) => {
     try {
@@ -336,13 +340,13 @@ export function start(api, opts = {}) {
       }
       let rel = '';
       if (room.originChatId) rel = relOf(storyNow(await chatMessages(room.originChatId)).rel, room.seats.map((s) => s.name));
-      const board = room.game === 'yut' && room.state ? yutBoardText(room.state, nameList(room), curSeat(room)?.name) : '';
+      const board = room.game==='estate'?estateBoardText(room.state,id=>seatName(room,id)):room.game === 'yut' && room.state ? yutBoardText(room.state, nameList(room), curSeat(room)?.name) : '';
       const allNames = room.seats.map((s) => s.name);
       const habit = ais.map((s) => { const h = sayHabits(room.log.filter((l) => l.kind === 'say' && l.seat === s.id).slice(-12), allNames); return h.length ? `${s.name} ${h.join(' ')}` : ''; }).filter(Boolean);
       if (habit.length) task = `${task}\n말버릇 주의 — 최근 대사에 너무 자주 나온 말(이번엔 쓰지 말고 다른 표현·다른 화제로): ${habit.join(' / ')}`;
       const msgs = buildTableMessages({
         room, cast, me: me?.name || '나', meNote: await personaNote(room, user), rel,
-        board, rules: rulesBlock(room.game === 'yut' ? yutRules(room) : [], room.rules),
+        board, rules: rulesBlock(room.game === 'yut' ? yutRules(room) : ESTATE_RULES, room.rules),
         task, requestType: chooser ? 'choice' : requestType, recent: settings.recent, trackers: visibleTrackers(room.trackers, null), maxBeats,
         korean: await koreanOn(user, settings),
         extra: await pickedText(user, settings, 'talk', { me: me?.name || '', names: ais.map((s) => s.name).join(', ') }),
@@ -376,7 +380,7 @@ export function start(api, opts = {}) {
       const valid = [];
       for (const b of all) {
         if (chooser && b.seat !== chooser.id) continue;
-        const checks = { nums, results, standing, speaker: seatName(room, b.seat) };
+        const checks = room.game==='estate'?{}:{ nums, results, standing, speaker: seatName(room, b.seat) };
         if (beatFits(b, checks) && sceneFits(room, b.act + ' ' + b.say, b.seat)) { valid.push(b); continue; }
         // 잘못된 뒷말만 붙은 경우 독립된 첫 반응은 살린다. 없던 대사는 만들지 않는다.
         const first = b.say?.match(/^(.{2,80}?[.!?]+)(?=\s+\S)/)?.[1];
@@ -572,6 +576,43 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
       if (currentIssue(room)) return;
     }
   };
+  function recordEstate(room,id,why=''){
+    const st=room.state;
+    const ev=estateStep(st,id,secureRand,x=>seatName(room,x));
+    // 연출에 필요한 공개 정보만 기록한다. 덱과 상대 패는 기록하지 않는다.
+    const {revision,turn,round,phase,dice,sum,card,defender,winners,up,down,debt}=st;
+    const estate={revision,turn,round,phase,dice,sum,card,defender:defender??null,winners,up,down,debt,
+      players:st.players.map(p=>({...p,hand:p.seat==='me'?[...p.hand]:[]})),
+      plots:Object.fromEntries(st.tiles.filter(t=>t.owner).map(t=>[t.i,[t.owner,t.level]]))};
+    logPush(room,{kind:phase==='over'?'win':'game',text:ev.text,seat:ev.seat,ev:{type:'estate',estate},why});
+    return ev.text;
+  }
+  function estateReaction(st,text,settings){
+    const T=talkOf(settings);
+    if(!T.turn || (!/승리|파산|증여|인수|매각|예언 실현|폭풍|지급/.test(text) && !(st.phase==='roll'&&secureRand()<T.react)))return null;
+    return {task:'[결과 반응] 방금 확정된 사건에 짧게 반응한다. 선택이나 해설은 하지 않는다. '+text,revision:st.revision,max:Math.min(2,T.turn)};
+  }
+  async function estateTurn(room,user,settings,beat){
+    const st=room.state, turns=st.turns;
+    while(st.turns===turns && st.phase!=='over'){
+      const seat=curSeat(room);
+      if(!seat||seat.me)return;
+      const choices=estateOptions(st);
+      let pick,why='';
+      if(choices.length>1&&talkOf(settings).turn){
+        const task=seat.name+'의 차례. 본인만 결정한다. 아직 실행 전이다. 가능한 행동 하나의 id와 why를 쓰고 본인 의도만 말한다.\n'+choices.map(o=>o.id+' = '+o.label).join('\n');
+        const sc=await tableScene(room,user,settings,task,{chooser:seat,maxBeats:1,defer:true});
+        if(sc.issue){room.aiIssue=sc.issue;return;}
+        noteDropped(room,sc.dropped);
+        pick=choices.find(o=>o.id===sc.choice);
+        if(pick){why=sc.why;logBeats(room,sc.beats);}
+      }
+      pick??=estateAuto(st,secureRand);
+      const text=recordEstate(room,pick.id,why);
+      await beat(estateReaction(st,text,settings));
+      if(currentIssue(room))return;
+    }
+  }
   const runAI = (roomId, user) => {
     const key = `${user}:${roomId}`;
     if (running.has(key)) return;
@@ -587,8 +628,8 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
           if (pr) { pendingReact.delete(key); await sideScene(roomId, user, settings, pr.task, { requestType: 'reaction', maxBeats: pr.max, expectedRevision: pr.revision }); }
           const stop = await serial(`room:${user}:${roomId}`, async () => {
             const room = await loadRoom(roomId, user);
-            if (!room || room.status !== 'open' || room.game !== 'yut' || !room.state) { pendingReact.delete(key); return true; }
-            if (currentIssue(room) || !['throw', 'move'].includes(room.state.phase)) return true;
+            if (!room || room.status !== 'open' || !room.state) { pendingReact.delete(key); return true; }
+            if (currentIssue(room) || ['ready','over'].includes(room.state.phase)) return true;
             const seat = curSeat(room);
             if (!seat || seat.me) return true;
             const beat = async reaction => {
@@ -601,7 +642,8 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
               await saveRoom(room, user);
               push(user, roomId);
             };
-            await aiTurn(room, user, settings, beat);
+            if(room.game==='estate')await estateTurn(room,user,settings,beat);
+            else await aiTurn(room, user, settings, beat);
             await maybeFlow(room, user, settings);
             await saveRoom(room, user);
             return !!currentIssue(room) || settings.autoRun === 'step';
@@ -631,11 +673,12 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
     const names = st ? nameList(room) : [];
     return {
       ...visible,
+      ...(room.game==='estate'?{state:{...st,deck:undefined,players:st.players.map(p=>p.seat===me?.id?p:{...p,hand:[]})}}:{}),
       aiPending: pending,
       aiIssue: issue ? { id:issue.id, kind:issue.kind, code:issue.code } : null,
       log: room.log.slice(-200),
       myTurn,
-      options: myTurn && st.phase === 'move' ? yutOptions(st).map((o) => ({ ...o, label: optionLabel(o, names) })) : [],
+      options: myTurn && room.game==='estate'?estateOptions(st):myTurn && st.phase === 'move' ? yutOptions(st).map((o) => ({ ...o, label: optionLabel(o, names) })) : [],
       running: running.has(`${user}:${room.id}`),
       thinking: thinking.get(`${user}:${room.id}`) || '',
       statusLine: statusLine(room),
@@ -681,7 +724,7 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
       }
       return { room: publicRoom(room, user) };
     },
-    async open({ chatId, game = 'yut', seats = [], pieces = 4, title = '', mode = 'solo', groups = [], stake = null, orderMethod = 'd20' }, user) {
+    async open({ chatId, game = 'yut', estate = {}, seats = [], pieces = 4, title = '', mode = 'solo', groups = [], stake = null, orderMethod = 'd20' }, user) {
       if (!GAMES[game]?.ready) throw new Error('아직 준비 중인 게임이에요.');
       if (!validChat(chatId)) throw new Error('채팅을 연 뒤에 방을 열 수 있어요.');
       const chat = await api.chats.get(chatId, user);
@@ -696,14 +739,20 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
       if (picked.length + 1 > g.max) throw new Error(`${g.name}은(는) 최대 ${g.max}명이에요.`);
       const seatList = [cleanSeat({ id: 'me', name: nickOf(persona) || persona?.name || '나', personaId: persona?.id || '', me: true, color: SEAT_COLORS[0] }, 0), ...picked.map((c, i) => cleanSeat({ id: `s${i + 1}`, name: c.name, characterId: c.characterId, color: SEAT_COLORS[(i + 1) % SEAT_COLORS.length] }, i + 1))];
       if (typeof orderMethod !== 'string' || !Object.hasOwn(ORDER_METHODS, orderMethod)) throw new Error('선공 방식을 확인해 주세요.');
+      if(game==='estate'&&mode!=='solo')throw Error('땅따먹기는 개인전이에요.');
       const sides = formSides(seatList, mode, groups);
       if (mode !== 'solo') sides.forEach((side, i) => {
         for (const id of side.members) seatList.find(s => s.id === id).color = SEAT_COLORS[i];
       });
       const now = storyNow(await chatMessages(chatId));
       const room = cleanRoom({ id: rid('r'), game, stake, title: str(title, 80) || `${g.name}`, originChatId: chatId, originChatName: chat.name || '', seats: seatList, story: { startAt: now.time, place: now.place } });
-      room.state = { ...newYut(sides, pieces, mode), orderMethod, phase: 'ready' };
-      logPush(room, { kind: 'sys', text: `${room.title} 준비 중 — ${modeName(room.state)} · ${nameList(room).join(' / ')}, 말 ${room.state.pieces}개씩${now.place ? ` · ${now.place}` : ''}` });
+      if(game==='estate'){
+        room.state={...newEstate(seatList,estate),orderMethod};
+        logPush(room,{kind:'sys',text:room.title+' 준비 중 · 개인전 · '+nameList(room).join(' / ')});
+      }else{
+        room.state = { ...newYut(sides, pieces, mode), orderMethod, phase: 'ready' };
+        logPush(room, { kind: 'sys', text: `${room.title} 준비 중 — ${modeName(room.state)} · ${nameList(room).join(' / ')}, 말 ${room.state.pieces}개씩${now.place ? ` · ${now.place}` : ''}` });
+      }
       if (room.stake) logPush(room, { kind: 'sys', text: stakeText(room) });
       await serial(`room:${user}:${room.id}`, () => saveRoom(room, user));
       return { room: publicRoom(room, user) };
@@ -717,7 +766,8 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
         const order = decideOrder(st.players, st.orderMethod, picks, secureRand);
         st.players = order.map(e => e.player);
         st.orderRolls = order.map(e => e.rolls);
-        st.phase = 'throw';
+        if(room.game==='estate')startEstate(st,secureRand);
+        else st.phase = 'throw';
         st.revision++;
         const summary = nameList(room).map((name, i) => st.orderRolls[i].length ? name + '(' + st.orderRolls[i].join('·') + ')' : name).join(' → ');
         logPush(room, { kind: 'sys', text: `선공 결정 · ${ORDER_METHODS[st.orderMethod]} · ${summary} — ${curSeat(room).name}부터 시작` });
@@ -727,6 +777,22 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
       });
       // 선공 결과를 확인한 뒤 첫 던지기 또는 다음 버튼으로 본판 진입.
       return { room: publicRoom(room, user) };
+    },
+    async estate({roomId,revision,optId},user){
+      const settings=await loadSettings(user);
+      const room=await withRoom(roomId,user,async r=>{
+        const s=r.state;
+        if(r.game!=='estate'||r.status!=='open'||!curSeat(r)?.me||revision==null)throw Error('현재 선택할 수 없어요.');
+        checkRevision(s,revision);
+        const text=recordEstate(r,optId);
+        await saveRoom(r,user);
+        push(user,roomId);
+        const reaction=estateReaction(s,text,settings);
+        if(reaction)pendingReact.set(user+':'+roomId,reaction);
+        return r;
+      });
+      runAI(roomId,user);
+      return {room:publicRoom(room,user)};
     },
     async throw({ roomId, revision }, user) {
       const room = await withRoom(roomId, user, async (room) => {
@@ -779,7 +845,7 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
         await saveRoom(room, user); push(user, room.id);
         const st = room.state;
         expectedRevision = st?.revision ?? 0;
-        aiTurnNow = !!(room.status === 'open' && st && ['throw', 'move'].includes(st.phase) && !(st.orderRolls && !st.last) && !curSeat(room)?.me);
+        aiTurnNow = !!(room.status === 'open' && st && !['ready','over'].includes(st.phase) && !(st.orderRolls && !st.last) && !curSeat(room)?.me);
         wantGo = aiTurnNow && PROCEED_RE.test(t);
         if (room.status === 'open' && T.chat && !(wantGo && PURE_PROCEED_RE.test(t))) {
           const { named, group } = chatFocus(room, t);
@@ -810,7 +876,7 @@ ${named.length ? `${named.map((s) => s.name).join(', ')}은(는) 불렸으니 �
           const issue = currentIssue(room) || recoverable(room);
           if (!issue || !issueId || issue.id !== issueId) throw new Error('이미 처리했거나 판이 바뀐 응답이에요.');
           if (issue.kind === 'choice') {
-            if (room.state.phase !== 'move' || curSeat(room)?.me) throw new Error('선택 차례가 바뀌었어요.');
+            if ((room.game!=='estate' && room.state.phase !== 'move') || curSeat(room)?.me) throw new Error('선택 차례가 바뀌었어요.');
             room.aiIssue = null; await saveRoom(room,user);
           }
           return issue;

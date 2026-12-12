@@ -84,7 +84,8 @@ test('장면: 판과 어긋난 토막은 버리고, 규칙 칸·사실 칸이 �
   const f = host((req) => {
     const u = req.messages[1].content;
     if (u.includes('테이블에 방금')) return JSON.stringify({ proceed: true, beats: [{ who: '태오', say: '알았어 알았어' }, { who: '하윤', say: '방금 모 나왔잖아!' }, { who: '하윤', say: '99칸 남았다' }] });
-    return JSON.stringify({ beats: [] });
+    // 윷·모 직후의 반응도 정상 응답으로 둔다. 빈 반응은 재시도 대기 상태로 전환된다.
+    return JSON.stringify({ beats: [{who:'태오',say:'오, 좋아!'}] });
   });
   start(f.api, { delay: 0 });
   await f.ask('saveSettings', { settings: { talk: 'normal', autoRun: 'step' } });

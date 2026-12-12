@@ -9,4 +9,11 @@ assert.ok(/if \(typeof spindle !== 'undefined'\) start\(spindle\)/.test(be), 'ba
 assert.ok(!/^import /m.test(fe) && !/^import /m.test(be), '남은 import 줄');
 const m = await import(`data:text/javascript;base64,${Buffer.from(fe).toString('base64')}`);
 assert.equal(typeof m.setup, 'function');
+assert.equal(m.ESTATE_ART.length,45);
+for (const uri of m.ESTATE_ART) {
+  const bytes=Buffer.from(uri.split(',')[1],'base64');
+  assert.equal(bytes.toString('ascii',8,12),'WEBP');
+  assert.equal(bytes.readUInt32LE(4)+8,bytes.length);
+}
+await import('../dist/backend.js');
 console.log(`dist 점검 통과 (frontend ${fe.length}자, backend ${be.length}자)`);

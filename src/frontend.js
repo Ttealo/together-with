@@ -1,3 +1,5 @@
+import { DISTRICTS, ITEMS, TAROT, ESTATE_GUIDE, estatePrice, estateRent, estateTotal } from './estate.js';
+import { ESTATE_ART } from './estate-art.js';
 import { ORDER_METHODS, STAKES, stakeText, actorId, sideOf, sideMembers, modeName, seatName, formSides, YUT_POS, nodeName, fmtLabel, fmtHM, fmtSpan, GAMES, yutPath, GRADE_LABEL, YUT_GUIDE } from './core.js';
 
 // 투게더 화면. 2026-12-08 Claude.
@@ -68,6 +70,38 @@ width:100%;height:100%;display:flex;flex-direction:column;background:var(--tw-bg
 .tw-chip{display:inline-block;background:var(--tw-sub);border-radius:6px;padding:1px 7px;margin:0 3px 0 0;font-weight:600}
 .tw-tr{border:1px solid var(--tw-bd);border-radius:10px;padding:8px;margin:0 0 8px;background:var(--tw-bg)}.tw-tr textarea{width:100%;min-height:54px;margin-top:6px}
 /* 방 */
+.tw-game.tw-village{--tw-el:#fff8e9;--tw-bg:#fff7e5;--tw-fill:#f6e9d5;--tw-sub:#f7e6d2;--tw-tx:#40291d;--tw-mu:#785b48;--tw-pri:#97422f;--tw-gold:#995614;--tw-bd:#d3b99c;color:var(--tw-tx)}
+.tw-village .tw-stage{background:linear-gradient(#bcf3e0,#eff9db);gap:9px;padding-top:10px}
+.tw-village .tw-pl{border:2px solid var(--c);padding-block:3px}
+.tw-village .tw-side{border-left:2px solid #805a42}
+.tw-village .tw-pl .tag{background:#67452e}
+.tw-village .tw-m .who{color:#614232!important}
+.tw-village .tw-m.me .bub{background:#386552;color:white}
+.tw-village .tw-center .tw-decision{white-space:normal}
+@media(prefers-reduced-motion:no-preference){
+  .tw-village .tw-fresh{animation:tw-est-in .38s ease-out}
+  @keyframes tw-est-in{from{transform:translateY(-6px) scale(.89);opacity:.55}to{transform:none;opacity:1}}
+}
+.tw-estate{container-type:inline-size;flex:none;max-width:100%;text-align:center;font-size:13px}
+.tw-grid{display:grid;grid-template:repeat(9,1fr)/repeat(9,1fr);width:100%;aspect-ratio:1;gap:2px;background:#633e32;border:3px solid #633e32;border-radius:4cqw;overflow:hidden}
+.tw-grid .tw-lot{position:relative;display:grid;place-items:center;min-width:0;min-height:0;background:#fff7e3;border:0;border-radius:1.6cqw;font-size:5cqw;padding:2px;cursor:pointer;overflow:hidden}
+.tw-lot img{width:100%;min-height:0}
+.tw-lot.active{outline:3px solid #ffbd27;outline-offset:-3px}
+.tw-pawns{position:absolute;inset:0;display:flex;justify-content:center;align-content:center;flex-wrap:wrap;pointer-events:none}
+.tw-pawns span{display:flex;width:47%;aspect-ratio:1;padding:2px;border-radius:50%;box-shadow:0 1px 3px #47332266}
+.tw-pawns span:only-child{width:88%}
+.tw-pawns img{border-radius:50%!important;object-fit:cover!important}
+.tw-center{grid-area:2/2/9/9;display:flex;padding:2cqw;overflow:auto;border-radius:2cqw;color:#462814;background:linear-gradient(#b7edff,#fff5d4 33%,#b3eba7);font-size:clamp(12px,2.7cqw,18px);word-break:keep-all}
+.tw-center>div{background:#fff9eaf5;border:2px solid #84543b;border-radius:4cqw;padding:2cqw;margin:auto;width:100%;display:grid;gap:1.3cqw;box-shadow:0 5px 0 #7e572444}
+.tw-center.night{background:linear-gradient(#453574,#c69cff)}
+.tw-land-row,.tw-item{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:center}
+.tw-center .tw-land-row>div{flex:1;min-width:70px}
+.tw-item{font-size:12px}.tw-land-info{padding:4px;color:var(--tw-mu)}
+.tw-center button{font:inherit;cursor:pointer;font-weight:800;min-height:36px;border:2px solid #65432b;border-radius:14px;background:#fff1d5;color:#452b1c;padding:4px 8px}
+.tw-center button:first-child{background:#91efb9}
+.tw-center button.tw-fate{background:linear-gradient(150deg,#8156b8,#26174a);color:#ffdb82;border:3px double #ffc961;font-size:8cqw;width:15cqw;aspect-ratio:3/4;padding:0}
+.tw-center button:disabled{opacity:.6;cursor:wait}
+.tw-center button:hover:not(:disabled){filter:brightness(1.07);transform:translateY(-2px)}
 .tw-game{display:flex;height:100%;min-height:0}
 .tw-stage{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:14px;padding:18px 16px 16px;overflow:auto;background:radial-gradient(ellipse 70% 55% at 50% 45%,color-mix(in srgb,#d9b77c 13%,transparent),transparent)}
 .tw-players{display:flex;flex-wrap:wrap;justify-content:center;gap:10px 14px;width:100%;position:relative;z-index:3}
@@ -211,6 +245,7 @@ export function setup(ctx) {
   // 처음 들어온 방은 지난 기록을 다 보인 채로 시작. 판·말풍선은 「보인 기록」까지의 상태로 그린다.
   function setRoom(room) {
     // 시작 응답보다 먼저 도착한 갱신도 연출이 끝날 때까지 공개하지 않는다.
+    if(room?.game==='estate'&&room.id===S.room?.id&&room.state.revision<S.room.state.revision)return;
     if (S.dice && room?.id === S.dice.id) { S.dice.latest = room; return; }
     if (!room) { S.room = null; return; }
     if (S.shownRoom !== room.id) { S.shownRoom = room.id; S.shown = new Set(room.log.map((l) => l.id)); S.queue = []; stopPlay(); S.turnSeat = room.state ? actorId(room.state) : ''; }
@@ -243,6 +278,10 @@ export function setup(ctx) {
     const ev = l.ev || {};
     const mine = r.seats.find((s) => s.id === l.seat)?.me;
     S.curGame = l.kind === 'game' || l.kind === 'win';
+    if(ev.type==='estate'){
+      reveal(l.id);render();
+      return wait(l.kind==='win'?1800:l.text.includes('점술소 「')?1600:500,my);
+    }
     if (l.kind === 'game' && ev.type === 'throw') {
       if (l.seat && l.seat !== S.turnSeat) {
         S.turnSeat = l.seat;
@@ -297,7 +336,14 @@ export function setup(ctx) {
   // 보인 기록까지의 판 상태(마지막으로 보인 snap). 다 보였으면 지금 상태.
   const viewState = (r) => {
     const st = r.state;
-    if (!st || st.phase === 'ready' || !revealing()) return st;
+    if(st?.kind==='estate'&&gameAhead()){
+      const shown=visLog(r).findLast(l=>l.ev?.estate);
+      if(shown?.ev.estate && shown.ev.estate.revision<st.revision){
+        const frame=shown.ev.estate;
+        return {...st,...frame,last:{text:shown.text},tiles:st.tiles.map(t=>t.base?{...t,owner:frame.plots[t.i]?.[0]??null,level:frame.plots[t.i]?.[1]??0}:t)};
+      }
+    }
+    if (!st || st.kind==='estate' || st.phase === 'ready' || !revealing()) return st;
     const v = visLog(r);
     for (let i = v.length - 1; i >= 0; i--) if (v[i].snap) return { ...st, phase: 'play', players: st.players.map((p, k) => ({ ...p, pos: v[i].snap.pos[k] || p.pos })), last: v[i].snap.last, results: (v[i].snap.results || []).map((n) => ({ n })), round: v[i].snap.round ?? st.round, turn: v[i].snap.turn ?? st.turn };
     return { ...st, phase: 'play', round: 1, turn: 0, results: [], players: st.players.map((p) => ({ ...p, pos: p.pos.map(() => 'home') })) };
@@ -514,7 +560,7 @@ export function setup(ctx) {
     }
     return el('div', {}, [
       el('div', { class: 'tw-h', text: '게임' }),
-      el('div', { class: 'tw-row' }, Object.entries(GAMES).map(([k, x]) => el('button', { class: `tw-btn ${f.game === k ? 'on' : ''}`, disabled: !x.ready, text: `${x.name}${x.ready ? '' : ' (준비 중)'}`, onclick: () => { f.game = k; render(); } }))),
+      el('div', { class: 'tw-row' }, Object.entries(GAMES).map(([k, x]) => el('button', { class: `tw-btn ${f.game === k ? 'on' : ''}`, disabled: !x.ready, text: `${x.name}${x.ready ? '' : ' (준비 중)'}`, onclick: () => { f.game = k; if(k==='estate'){f.mode='solo';f.groups=[];} render(); } }))),
       el('div', { class: 'tw-h', text: `같이 앉을 사람 (나 = ${st.personaName}, ${g.min - 1}~${g.max - 1}명 고르기)` }),
       st.candidates.length ? el('div', { class: 'tw-row' }, st.candidates.map((c) => el('label', { class: 'tw-card', style: 'margin:0;padding:6px 10px;cursor:pointer' }, [
         el('input', { type: 'checkbox', checked: f.seats.includes(c.characterId), onchange: (e) => { if (e.target.checked && f.seats.length >= g.max - 1) { e.target.checked = false; return; }
@@ -525,7 +571,7 @@ export function setup(ctx) {
           f.seats = e.target.checked ? [...f.seats, c.characterId] : f.seats.filter((x) => x !== c.characterId); render(); } }),
         ` ${c.name}`, c.from === 'story' ? el('span', { class: 'm', text: ' (스토리그룹)' }) : null,
       ]))) : el('div', { class: 'm', text: '이 채팅에 캐릭터가 없어요.' }),
-      formation(f, st, groupError),
+      f.game==='estate'?estateForm(f):formation(f, st, groupError),
       el('div', { class: 'tw-h', text: '선공 결정' }),
       el('div', { class: 'tw-seg', style: 'max-width:100%;flex-wrap:wrap' }, Object.entries(ORDER_METHODS).map(([method, label]) =>
         el('button', { class: (f.orderMethod || 'd20') === method ? 'on' : '', text: label,
@@ -536,7 +582,7 @@ export function setup(ctx) {
       wagerForm(f),
       el('div', { class: 'tw-f', style: 'max-width:360px' }, [el('label', { text: '방 이름(비우면 게임 이름)' }), el('input', { value: f.title, oninput: (e) => { f.title = e.target.value; } })]),
       el('div', { class: 'tw-row' }, [
-        el('button', { class: 'tw-btn pri', text: S.busy ? '여는 중…' : '방 열기', disabled: S.busy || !!groupError || f.seats.length < g.min - 1, onclick: () => act('open', { chatId: S.chatId, game: f.game, orderMethod: f.orderMethod || 'd20', seats: f.seats, mode: f.mode || 'solo', groups: f.groups || [], stake: f.stake || null, pieces: f.pieces, title: f.title }, (r) => { S.roomId = r.room.id; S.view = 'room'; refresh(); }) }),
+        el('button', { class: 'tw-btn pri', text: S.busy ? '여는 중…' : '방 열기', disabled: S.busy || !!groupError || f.seats.length < g.min - 1, onclick: () => act('open', { chatId: S.chatId, game: f.game, estate:f.estate, orderMethod: f.orderMethod || 'd20', seats: f.seats, mode: f.mode || 'solo', groups: f.groups || [], stake: f.stake || null, pieces: f.pieces, title: f.title }, (r) => { S.roomId = r.room.id; S.view = 'room'; refresh(); }) }),
         el('button', { class: 'tw-btn', text: '취소', onclick: () => { S.view = 'lobby'; render(); } }),
       ]),
     ]);
@@ -639,6 +685,80 @@ export function setup(ctx) {
       }
     }
   }
+  function estateForm(f){
+    const cfg=f.estate??={districts:[...DISTRICTS]};
+    return el('div',{class:'tw-card'},[
+      el('strong',{text:'개인전 · 32칸 · 20라운드'}),
+      el('div',{class:'tw-row'},[['market','시세 변동'],['disaster','재난 이벤트']].map(([key,label])=>
+        el('label',{},[el('input',{type:'checkbox',checked:cfg[key],onchange:e=>{cfg[key]=e.target.checked;}}),' '+label]))),
+      el('details',{},[el('summary',{text:'세계관에 맞게 지역 이름 바꾸기'}),
+        el('div',{class:'tw-row'},cfg.districts.map((value,i)=>el('input',{value,maxLength:10,style:'width:108px',placeholder:DISTRICTS[i],
+          'aria-label':DISTRICTS[i],oninput:e=>{cfg.districts[i]=e.target.value;}})))])
+    ]);
+  }
+  const estatePic=(index,alt,style='')=>el('img',{src:ESTATE_ART[index],alt,draggable:false,style:'object-fit:contain;max-width:100%;border-radius:10%;'+style});
+  const plotPic=(t,step=t.level)=>estatePic(t.group*3+step,['빈터','가게','랜드마크'][step],'height:100%');
+  function estateView(r,size){
+    const s=r.state, p=s.players[s.turn], here=s.tiles[p.pos], me=s.players.find(q=>q.seat==='me');
+    const symbol={'출발 광장':'🏁','낮잠 섬':'🏝️','야시장':'🏮','건축제':'🔨','점술소':'🔮','선물 상자':'🎁'};
+    const colors=['#ff99b6','#71bcff','#aa89ff','#78d48a','#efb548','#ff866a','#33c7bc','#9eaaff'];
+    const tileInfo=t=>[t.name,t.base?(t.owner?seatName(r,t.owner)+' · '+['빈터','가게','랜드마크'][t.level]+' · 통행료 '+estateRent(s,t)+'만':'매입 '+estatePrice(s,t)+'만'):'',
+      ...s.players.filter(q=>!q.out&&q.pos===t.i).map(q=>seatName(r,q.seat))].filter(Boolean).join(' · ');
+    const focus=el('div',{class:'tw-land-info',text:'칸을 눌러 가격과 소유자를 확인해요.'});
+    const track=s.tiles.map(t=>{
+      const i=t.i, row=i<=8?1:i<=16?i-7:i<=24?9:33-i, col=i<=8?i+1:i<=16?9:i<=24?25-i:1;
+      const owner=r.seats.find(a=>a.id===t.owner);
+      return el('button',{class:'tw-lot'+(p.pos===i?' active':''),title:tileInfo(t),'aria-label':tileInfo(t),
+        style:'grid-area:'+row+'/'+col+';border-bottom:4px solid '+(colors[t.group]||'#cfad77')+';'+(owner?'box-shadow:inset 0 0 0 3px '+owner.color:''),
+        onclick:()=>{focus.textContent=tileInfo(t);}},[
+        t.base?plotPic(t):symbol[t.name],
+        el('span',{class:'tw-pawns'},r.seats.map((q,k)=>s.players.some(v=>v.seat===q.id&&!v.out&&v.pos===i)?
+          el('span',{title:q.name,style:'background:'+q.color},[estatePic(40+k,q.name)]):null))
+      ]);
+    });
+    const txt=(text,style='')=>el('div',{text,style});
+    const name=seatName(r,actorId(s));
+    const title=s.phase==='over'?outcomeLabel(r):s.phase==='ready'?'땅따먹기':s.round+' / 20라운드 · '+name+(s.phase==='defend'?' 방어 선택':' 차례');
+    const body=[txt(title,'font-size:1.15em;font-weight:900')];
+    if(s.dice)body.push(txt(s.dice.map(x=>'⚀⚁⚂⚃⚄⚅'[x-1]).join(' ')+' = '+s.sum,'font-size:1.55em;line-height:1.15'));
+    if(s.phase==='tarot'){
+      body.push(txt('🔮 점술소 · '+(r.myTurn?'한 장을 골라주세요':'카드를 고르는 중')));
+    }else if(s.card!=null){
+      const a=TAROT[s.card];
+      body.push(el('div',{class:'tw-land-row'},[estatePic(24+s.card,a[0],'height:clamp(64px,20cqw,135px)'),
+        el('div',{},[txt('「'+a[0]+'」','font-weight:900'),txt(a[1]),txt(a[2])])]));
+    }else if(['buy','build'].includes(s.phase)){
+      body.push(txt(here.name+' · '+(s.phase==='buy'?'땅을 살까요?':'한 단계 더 지을까요?')),
+        s.phase==='build'?txt('통행료 '+estateRent(s,here)+'만 → '+estateRent(s,here,here.level+1)+'만'):null,
+        el('div',{class:'tw-land-row',style:'height:17cqw'},[plotPic(here),s.phase==='build'?' ➜ ':null,s.phase==='build'?plotPic(here,here.level+1):null]));
+    }else if(!s.last){
+      body.push(txt('🌳 🏡 🌷','font-size:2em'),txt('타로와 함께하는 마을 여행'));
+    }
+    if(s.phase==='take'||s.phase==='defend'&&s.deal.card===4){
+      const plot=s.tiles[s.deal.tile];
+      body.push(txt(seatName(r,plot.owner)+' 소유 '+plot.name+' · '+s.deal.amount+'만에 '+seatName(r,p.seat)+' 인수 제안'));
+    }
+    if(s.last)body.push(txt(s.last.text,'overflow-wrap:anywhere'));
+    if(s.phase==='reroll'){
+      const next=s.tiles[(p.pos+s.sum)%32];body.push(txt('예상 도착 · '+tileInfo(next)));
+    }
+    if(s.phase==='sell')body.push(txt('부족한 금액 '+(s.debt.amount-p.cash)+'만 · 처분할 땅 선택'));
+    if(s.phase==='discard')body.push(txt('보관 한도 초과 · 버릴 카드 선택'));
+    if(s.phase==='festival')body.push(txt('무료 건설할 땅 선택'));
+    if(r.myTurn&&r.options.length){
+      body.push(el('div',{class:'tw-land-row'},r.options.map(o=>el('button',{
+        class:s.phase==='tarot'?'tw-fate':'tw-decision',text:s.phase==='tarot'?'':o.label,'aria-label':o.label,
+        disabled:S.busy||gameAhead()||S.closing!=null,onclick:()=>act('estate',{roomId:r.id,optId:o.id,revision:s.revision})},s.phase==='tarot'?[estatePic(44,o.label,'display:block;width:100%;height:100%')]:[]))));
+    }
+    const hand=el('div',{class:'tw-land-row'},[txt('내 카드'),...me.hand.map(i=>el('span',{class:'tw-item'},[
+      estatePic(36+i,ITEMS[i],'height:34px'),ITEMS[i]])),me.hand.length?null:'없음']);
+    return el('div',{class:'tw-estate',style:'width:'+size+'px'},[
+      el('div',{class:'tw-grid'},[...track,el('div',{class:'tw-center'+(s.phase==='tarot'?' night':'')},[el('div',{class:S.curGame?'tw-fresh':''},body)])]),
+      focus,hand,...s.players.filter(q=>q.omen!=null&&!q.out).map(q=>txt('🔮 '+seatName(r,q.seat)+' · '+TAROT[q.omen][0]+' — '+TAROT[q.omen][2])),
+      s.up!=null?txt('시세 · '+s.labels[s.up]+' +20% / '+s.labels[s.down]+' −20%'):null
+    ]);
+  }
+  const outcomeLabel=r=>r.state.winners.map(id=>seatName(r,id)).join(' · ')+' 승리!';
   function roomView() {
     const r = S.room;
     if (!r) return el('div', { style: 'padding:16px', class: 'm', text: '불러오는 중…' });
@@ -646,11 +766,11 @@ export function setup(ctx) {
     const rows = W - 432 > 0 ? Math.ceil(r.seats.length / Math.max(1, Math.floor((W - 432) / 190))) : 1;
     const size = narrow() ? Math.max(240, Math.min(460, W - 24)) : Math.max(260, Math.min(640, W - 400 - 40, H - 60 - rows * 62 - 200));
     const vs = viewState(r);
-    return el('div', { class: 'tw-game' }, [
+    return el('div', { class: r.game==='estate'?'tw-game tw-village':'tw-game' }, [
       el('div', { class: 'tw-stage' }, [
         el('div', { class: 'tw-players' }, r.seats.map((s) => playerPill(r, s, vs))),
-        diceStage(r) ? diceTray(r) : boardBox(r, size, vs),
-        diceStage(r) || (r.status === 'open' && r.state?.orderRolls && !r.state.last) ? null : eventLine(r, vs),
+        diceStage(r) ? diceTray(r) : r.game==='estate'?estateView(vs===r.state?r:{...r,state:vs,myTurn:false,options:[]},narrow()?Math.min(520,W-20):Math.max(340,Math.min(740,W-430,H-265))):boardBox(r, size, vs),
+        r.game==='estate'||diceStage(r) || (r.status === 'open' && r.state?.orderRolls && !r.state.last) ? null : eventLine(r, vs),
         r.stake ? el('div', { class: 'm', style: 'max-width:100%;overflow-wrap:anywhere;text-align:center', text: stakeText(revealing() && r.status === 'open' ? { stake: r.stake } : r, r.status === 'closed') }) : null,
         actions(r),
       ]),
@@ -684,10 +804,10 @@ export function setup(ctx) {
       if (say?.text && age < 9000) call = el('div', { class: 'tw-callout', style: `animation-delay:-${Math.max(0, age)}ms` }, [el('div', { class: 'tx', 'data-typing': say.id, text: sayText(say) })]);
     }
     return el('div', { class: `tw-pl ${turn ? 'turn' : ''}`, style: `--c:${s.color}` }, [
-      avatar(s, 40),
+      st?.kind==='estate'?estatePic(40+r.seats.indexOf(s),s.name,'width:36px;height:36px;border-radius:50%'):avatar(s, 40),
       el('div', { class: 'info' }, [
         el('div', { class: 'nm' }, [pl?.members ? `${pl.members.length > 1 ? pl.seat.slice(-1) + '팀' : '개인'} · ${s.name}` : s.name, s.me ? el('span', { class: 'me', text: '나' }) : null, turn ? el('span', { class: 'tag', text: '차례' }) : null]),
-        pl ? el('div', { class: 'tw-pcs', title: `대기 ${pl.pos.filter((x) => x === 'home').length} · 판 위 ${pl.pos.filter((x) => x !== 'home' && x !== 'done').length} · 남 ${pl.pos.filter((x) => x === 'done').length}` },
+        pl && st.kind==='estate'?el('div',{class:'m',text:st.phase==='ready'?'준비 중':pl.out?'파산':pl.cash+'만 · 자산 '+estateTotal(st,pl)+'만'}):pl ? el('div', { class: 'tw-pcs', title: `대기 ${pl.pos.filter((x) => x === 'home').length} · 판 위 ${pl.pos.filter((x) => x !== 'home' && x !== 'done').length} · 남 ${pl.pos.filter((x) => x === 'done').length}` },
           pl.pos.map((x) => el('span', { class: `tw-pc ${x === 'done' ? 'done' : x === 'home' ? '' : 'on'}` }))) : null,
       ]),
       call,
@@ -742,11 +862,11 @@ export function setup(ctx) {
     return el('div', { class: 'tw-log tw-guide' }, [
       el('div', { class: 'tw-card' }, [
         el('div', { class: 't', text: `${GAMES[r.game]?.name || r.game} — 이 방` }),
-        el('div', { class: 'm', text: [st ? `말 ${st.pieces}개씩` : '', modeName(st), order ? `순서 ${order}` : ''].filter(Boolean).join(' · ') }),
+        el('div', { class: 'm', text: [st?.kind==='estate'?['20라운드',st.market?'시세 변동':'',st.disaster?'재난':''].filter(Boolean).join(' · '):st ? `말 ${st.pieces}개씩` : '', modeName(st), order ? `순서 ${order}` : ''].filter(Boolean).join(' · ') }),
       ]),
       r.stake ? el('div', { class: 'tw-card', text: stakeText(r, r.status === 'closed') }) : null,
       st?.mode ? el('div', { class: 'tw-card', text: '같은 색의 말은 팀 공용이에요. 팀원은 한 바퀴마다 교대하고 추가 던지기는 같은 사람이 해요. 먼저 말을 다 낸 진영이 함께 이겨요.' }) : null,
-      ...(r.game === 'yut' ? YUT_GUIDE : []).map((g) => el('div', { class: 'tw-card' }, [el('div', { class: 't', text: g.t }), el('ul', {}, g.lines.map((x) => el('li', { text: x })))])),
+      ...(r.game === 'yut' ? YUT_GUIDE : ESTATE_GUIDE).map((g) => el('div', { class: 'tw-card' }, [el('div', { class: 't', text: g.t }), el('ul', {}, g.lines.map((x) => el('li', { text: x })))])),
       el('div', { class: 'tw-h', text: '이 방에 더한 규칙 — 고정(절대 안 바뀜) / 판정(엔진 결과 안에서 해석) / 자유(말로 흥정 가능)' }),
       (r.rules || []).length ? null : el('div', { class: 'm', text: '없음. 로어북 항목 「## 이름 [고정|판정|자유]」을 아래에서 「규칙으로」 불러오면 캐릭터들도 그 규칙을 따라요.' }),
       ...(r.rules || []).map((u) => el('div', { class: 'tw-tr' }, [
@@ -886,6 +1006,10 @@ export function setup(ctx) {
       }
       if (st.phase === 'ready') readyActions(r, box, S.busy || busyAI || revealing());
       else if (revealing() && (gameAhead() || !mineNow)) box.append(el('button', { class: 'tw-btn', text: '⏩ 빨리 보기', onclick: skipAll }));
+      else if (r.game==='estate' && st.phase==='over')box.append(el('div',{class:'tw-res',text:outcomeLabel(r)+' 「마무리」로 기억을 남겨요.'}));
+      else if (r.game==='estate' && r.myTurn){
+        if(diceStage(r))box.append(el('button',{class:'tw-btn pri',text:'🎲 첫 주사위 굴리기',disabled:S.busy,onclick:()=>act('estate',{roomId:r.id,revision:st.revision,optId:'roll'})}));
+      }
       else if (st.phase === 'over') box.append(el('div', { class: 'tw-res', text: `${seatName(r, st.players[st.winner].seat)} 승리! 「마무리」로 기억을 남겨요.` }));
       else if (r.myTurn && st.phase === 'throw') box.append(el('button', { class: 'tw-btn pri tw-next', text: S.busy ? '…' : '🎲 윷 던지기', disabled: S.busy, onclick: () => act('throw', { roomId: r.id, revision: st.revision ?? 0 }) }));
       else if (r.myTurn && st.phase === 'move') {
@@ -897,7 +1021,7 @@ export function setup(ctx) {
           el('div', { class: 'm', style: 'text-align:center', text: `「${cur}」은 정확히 ${STEP_TXT[cur]}. 파란 점선 = 말이 가는 길, 파란 칸을 누르거나 아래에서 어느 말을 옮길지 고르세요.` }),
           el('div', { class: 'tw-opts' }, list.map((o) => el('button', { class: 'tw-btn', text: o.label, disabled: S.busy, onclick: () => { S.pickTo = null; S.pickR = null; act('move', { roomId: r.id, revision: st.revision ?? 0, optId: o.id }); } }))));
       } else if (busyAI) box.append(el('div', { class: 'tw-wait' }, [dots(), r.thinking === 'table' ? ' 다들 반응하는 중' : r.thinking ? ` ${r.seats.find((s) => s.id === r.thinking)?.name || ''}이(가) 고민 중` : ` ${cur?.name || ''} 차례`]));
-      else box.append(el('button', { class: 'tw-btn pri tw-next', text: r.aiIssue?.kind === 'choice' ? '↻ 이동 선택 재시도' : r.aiIssue ? '응답 건너뛰고 다음 차례' : `다음 ▶ ${cur?.name || ''} 차례`, disabled: S.busy, onclick: () => r.aiIssue?.kind === 'choice' ? act('retryAI', {roomId:r.id,issueId:r.aiIssue.id}) : act('nudge', { roomId: r.id }) }));
+      else box.append(el('button', { class: 'tw-btn pri tw-next', text: r.aiIssue?.kind === 'choice' && S.st?.settings?.talk!=='off' ? '↻ 선택 재시도' : r.aiIssue ? '응답 건너뛰고 다음 차례' : `다음 ▶ ${cur?.name || ''} 차례`, disabled: S.busy, onclick: () => r.aiIssue?.kind === 'choice' && S.st?.settings?.talk!=='off' ? act('retryAI', {roomId:r.id,issueId:r.aiIssue.id}) : act('nudge', { roomId: r.id }) }));
       if (S.closing != null) box.append(el('div', { class: 'tw-card', style: 'margin:0' }, [
         el('div', { class: 'm', text: '방을 닫으면 기억 묶음을 만들어 본편에 넘겨요(말 양 끔이면 모델 호출 없음). 이 놀이에 흐른 이야기 시간:' }),
         el('div', { class: 'tw-in', style: 'margin-top:6px' }, [
