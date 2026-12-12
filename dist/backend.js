@@ -636,6 +636,10 @@ export const numsIn = (text) => new Set([...String(text || '').matchAll(/\d+/g)]
 export function sceneFits(room, text, speaker = '') {
   if (linkMode(room) && !/만나면|만나서|다음에 만나|만났을 때/.test(text) &&
       /(?:국물|네가 남긴|니가 남긴|네 것|네 거).{0,20}(?:내가|제가).{0,6}떠먹|(?:내가|제가).{0,6}(?:네가 남긴|니가 남긴|네 국물).{0,8}떠먹|(?:네|니|너|당신)(?:가|의)? (?:그릇|접시|국물).{0,12}(?:덜어|먹어|떠먹)|한 (?:그릇|냄비).{0,8}(?:같이|나눠)|옆자리에서.{0,10}(?:건네|집어)/.test(text)) return false;
+  const count = text.match(/(?:우리|오늘|지금|없이|여기|^)[^.!?]{0,12}?(둘|셋|넷|두 명|세 명|네 명|[234]명)(?:이서|뿐|밖에|이잖|인 거|이니까|이야)/);
+  const number = { '둘':2, '셋':3, '넷':4, '두 명':2, '세 명':3, '네 명':4 };
+  if (count && !/팀|우리끼리|빼고|다음 판/.test(text) && (number[count[1]] || parseInt(count[1],10)) !== room.seats.length) return false;
+  if (/인원(?:이|은)?\s*홀수/.test(text) && room.seats.length % 2 === 0) return false;
   const st = room.state;
   if (!st?.players || room.game !== 'yut') return true;
   const resultWord = /(?:^|[\s“"'(,.!?])(?:윷|모|빽도|걸|개|도|결과)(?:은|는|을|를|부터)?(?=\s|$)/;
@@ -850,6 +854,8 @@ Format rules: write beats in order, respecting max_beats in [이번 요청]. cho
 export const GUIDES = {
   talk: `TABLE TALK GUIDE
 - This is live game chatter with {{me}}, not narration. Write what people say out loud in that moment: short, quick, reacting to each other. Where they are and how they are connected (same room, voice channel…) follows [장소], the cards and the log; keep it consistent.
+- [현재 참가자] is the complete live roster, including the user. Past memories, card examples and mentions do not add seats or transfer promises. Never address an absent person, count only the AI seats, or assume a bystander owes a previous bet.
+- Before each beat check who is speaking, who they address, whose piece moved and whose was captured. An apology belongs to its addressee. A bystander can comment but must not claim it was made to them. In solo play each player owns only their own pieces.
 - VOICE IS SACRED: each person keeps the speech level (반말/존댓말), the way they address each person, tone and manner from their card (말투 first) in every beat. Never drift into a generic polite voice, and never let one person's tone leak into another's.
 - Be creative within the character, not repetitive. A catchphrase or signature habit is seasoning, not a must: use it only when it fits the moment, at most once in a scene, and not again in the next scene. Never reuse the same joke, image, sentence opening or line shape from [최근 기록]; vary rhythm and topic. Lines listed as 「말버릇 주의」 are overused: say it another way.
 - max_beats is a ceiling. Prefer one direct reply. A second voice needs its own stake or a new angle. No roll call, commentary duty or automatic last word. Usually omit act. In voice chat favor audible cues. Never assume proximity from the game, a team or a meal bet.
@@ -1017,6 +1023,25 @@ export function playContext(room) {
   ].filter(Boolean).join('\n');
 }
 
+export function rosterNote(room) {
+  const people = room.seats.map(s => s.name + (s.me ? '(사용자)' : ''));
+  const sides = room.state?.players || [];
+  const teams = sides.some(p => p.members?.length > 1);
+  return `[현재 참가자] 사용자 포함 총 ${people.length}명 · ${people.join(' / ')}. ` +
+    (teams ? '소속: ' + sides.map(p => seatName(room,p.seat)).join(' / ') : '개인전. 각자 자기 말만 소유한다.') +
+    ' 이 명단 밖의 사람은 불참. 과거 기억에 나온 인물·약속은 이번 판과 구별한다.';
+}
+function recentRoles(room) {
+  const events = room.log.filter(l => l.ev?.type === 'capture').slice(-3);
+  const spoken = room.log.filter(l => l.kind === 'say' || l.kind === 'chat').slice(-6);
+  const lines = events.map(l => `잡은 사람 ${seatName(room,l.seat)} → 잡힌 쪽 ${seatName(room,l.ev.victim)} (${nodeName(l.ev.to || l.ev.at)})`);
+  for (const l of spoken) {
+    const addressed = room.seats.filter(s => s.id !== l.seat && s.name && l.text.trim().startsWith(s.name)
+      && /^(?:님|씨|아|야|형|누나|오빠|언니)?[\s,!.?~]/.test(l.text.trim().slice(s.name.length)));
+    if (addressed.length === 1) lines.push(`${seatName(room,l.seat)} → ${addressed[0].name}: ${cut(l.text,65)}`);
+  }
+  return lines.length ? '[최근 사건·호명 방향]\n' + lines.join('\n') : '';
+}
 export function buildTableMessages({ room, cast, me = '', meNote = '', rel = '', board = '', task, requestType = 'chat', recent = 24, trackers = [], maxBeats = 5, rules = '', korean = false, extra = '' }) {
   const names = cast.map((c) => c.seat.name);
   const vars = { me: me || '나', game: GAMES[room.game]?.name || room.game, names: names.join(', ') };
@@ -1036,14 +1061,14 @@ export function buildTableMessages({ room, cast, me = '', meNote = '', rel = '',
     `[테이블의 사람들 — 네가 굴릴 인물]${NL}${people.join(NL + NL)}`,
     `[${me || '나'} — 사용자, 쓰지 않음]${meNote ? NL + meNote : ''}`,
     room.story?.place ? `[장소] ${room.story.place}${room.story.startAt != null ? ` · 시작 ${fmtLabel(room.story.startAt)}` : ''}` : '',
-    linkNote(room),
+    linkNote(room), rosterNote(room),
     past.length ? `[지난 놀이 기억 — 인물별]${NL}${past.join(NL)}` : '',
     rel ? `[현재 관계]${NL}${rel}` : '',
     room.flow.length ? `[앞부분 흐름]${NL}${room.flow.join(NL)}` : '',
     personal.length ? `[개인 트래커 — 각자 자기 정보만 안다]${NL}${personal.join(NL)}` : '',
     trackers.length ? `[트래커]${NL}${trackers.map(trackerLine).join(NL)}` : '',
     log.length ? `[최근 기록]${NL}${log.join(NL)}` : '',
-    playContext(room),
+    recentRoles(room), playContext(room),
     board ? `[판 — 엔진 사실, 이것만 믿는다]${NL}${board}` : '',
     room.stake && room.state?.winner != null ? `[확정된 약속] ${stakeText(room)}` : '',
     `[이번 요청] request_type=${requestType} · max_beats=${maxBeats} (1~${maxBeats}개)`,
@@ -1057,7 +1082,10 @@ export function parseBeats(out, room) {
   const find = (n) => {
     const x = str(n, 40).trim();
     if (!x) return null;
-    return ais.find((s) => s.name === x) || ais.find((s) => x.includes(s.name) || s.name.includes(x)) || null;
+    // 부분 문자열로 첫 사람을 찍지 않는다. 이름(별칭) 형태만 명시적으로 허용한다.
+    const exact = room.seats.filter(s => s.name === x);
+    const matches = exact.length ? exact : room.seats.filter(s => s.name === x.replace(/\s*[(（][^()（）]*[)）]$/, '').trim());
+    return matches.length === 1 && !matches[0].me ? matches[0] : null;
   };
   const beats = [];
   for (const b of (Array.isArray(out?.beats) ? out.beats : []).slice(0, 8)) {
@@ -1067,7 +1095,7 @@ export function parseBeats(out, room) {
     const say = cleanSay(b?.say);
     if (act || say) beats.push({ seat: s.id, act, say });
   }
-  if (!beats.length && out?.say && ais.length === 1) beats.push({ seat: ais[0].id, act: '', say: cleanSay(out.say) });
+  if (!beats.length && !out?.beats?.length && !out?.who && out?.say && ais.length === 1) beats.push({ seat: ais[0].id, act: '', say: cleanSay(out.say) });
   return beats;
 }
 // 흐름 정리·마무리: 기억 글 지침 + 고른 프리셋 블록(extra) + 한국어 자연화(korean). names = 「시르(본명 백연희)」 같은 이름 줄.
@@ -1133,6 +1161,8 @@ export function cleanRoom(r = {}) {
     originChatId: str(r.originChatId, 80), originChatName: str(r.originChatName, 80),
     status: r.status === 'closed' ? 'closed' : 'open', createdAt: Number(r.createdAt) || Date.now(), closedAt: Number(r.closedAt) || 0,
     stake: cleanStake(r.stake),
+    legacyReply: r.legacyReply ?? (r.status === 'open' && !Object.hasOwn(r,'aiIssue')),
+    aiIssue: r.aiIssue && ['chat','reaction','choice'].includes(r.aiIssue.kind) ? r.aiIssue : null,
     dropped: (Array.isArray(r.dropped) ? r.dropped : []).slice(-40).map(d => ({
       ts: Number(d?.ts) || 0, seat: str(d?.seat, 40), say: str(d?.say, 200), act: str(d?.act, 120),
     })),
@@ -1149,6 +1179,7 @@ export function cleanRoom(r = {}) {
 const indexEntry = (room) => ({
   id: room.id, game: room.game, title: room.title, originChatId: room.originChatId, originChatName: room.originChatName,
   status: room.status, createdAt: room.createdAt, closedAt: room.closedAt, seatNames: room.seats.map((s) => s.name),
+  castIds: room.seats.filter(s => !s.me && s.characterId).map(s => s.characterId),
   story: room.story, memoryMode: room.memoryMode, memory: room.memory, status_line: room.status === 'open' ? [statusLine(room), stakeText(room)].filter(Boolean).join(' · ') : '',
 });
 function statusLine(room) {
@@ -1184,6 +1215,23 @@ export function start(api, opts = {}) {
   };
   const running = new Set(); // `${user}:${roomId}` AI 차례 진행 중
   const thinking = new Map(); // `${user}:${roomId}` → seatId | 'table'
+  const requests = new Map();
+  const retrying = new Set();
+  const currentIssue = room => {
+    const issue = room.aiIssue;
+    return room.status === 'open' && issue && issue.revision === (room.state?.revision ?? 0)
+      && issue.anchor === room.log.at(-1)?.id ? issue : null;
+  };
+  // 예전 버전은 실패 상태를 남기지 않았다. 마지막 대화 이후 아무도 답하지 않은 경우에만 복구한다.
+  const recoverable = room => {
+    if (!room.legacyReply || room.status !== 'open') return null;
+    const last = room.log.findLast(l => l.kind === 'chat' || l.kind === 'say');
+    if (last?.kind !== 'chat' || PURE_PROCEED_RE.test(last.text)) return null;
+    return { id:'legacy-' + last.id, kind:'chat', code:'legacy', anchor:room.log.at(-1)?.id,
+      revision:room.state?.revision ?? 0, max:2,
+      task:seatName(room,last.seat) + '의 아직 답하지 않은 말: ' + JSON.stringify(last.text) +
+        ' 그 뒤의 실제 진행도 반영해 지금 짧게 답한다. 지난 수를 재현하거나 판을 더 진행하지 않는다.' };
+  };
   const pendingReact = new Map(); // `${user}:${roomId}` → 내 차례 사건 글(반응 장면 대기)
   const nickSynced = new Set(); // 내 자리 이름을 닉네임에 맞춘 방
 
@@ -1199,6 +1247,7 @@ export function start(api, opts = {}) {
   const loadIndex = async (user) => { const x = await readJson(INDEX, user, []); return Array.isArray(x) ? x : []; };
   const loadRoom = async (id, user) => { if (!ID_RE.test(String(id || ''))) return null; const r = await readJson(roomPath(id), user, null); return r ? cleanRoom(r) : null; };
   const saveRoom = async (room, user) => {
+    room.aiIssue = currentIssue(room);
     await writeJson(roomPath(room.id), room, user);
     // 다른 방의 동시 저장이 삭제한 항목을 목록에 되살리지 않게 한다.
     await serial(`index:${user}`, async () => {
@@ -1321,16 +1370,22 @@ export function start(api, opts = {}) {
     const res = connectionId
       ? await api.generate.raw({ type: 'raw', ...base, connection_id: connectionId, ...(cn?.model ? { model: cn.model } : {}) })
       : await api.generate.quiet({ type: 'quiet', ...base });
+    if (res?.error) throw new Error(String(res.error?.code || res.error?.message || res.error));
     const text = typeof res === 'string' ? res : res?.content ?? res?.text ?? res?.choices?.[0]?.message?.content ?? '';
     return String(text || '').replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>\s*/gi, '').trim();
   };
 
   // ── 테이블 장면: 선택할 때는 당사자만, 결과 반응은 여러 인물 ──
-  // 반응·잡담·고르기를 한 장면으로: 서로 주고받는 말이 나오게. 실패해도 흐름을 끊지 않는다 → { choice: '', beats: [] }
+  // 지난 판의 기억은 참가 기록으로만 전달한다. 현재 출석과 구별한다.
   const pastFor = (idx, room, seat, settings) => idx
-    .filter((r) => r.status === 'closed' && r.id !== room.id && r.memoryMode !== 'off' && r.seatNames.includes(seat.name))
+    .filter((r) => r.status === 'closed' && r.id !== room.id && r.memoryMode !== 'off' &&
+      (r.castIds?.length && seat.characterId ? r.castIds.includes(seat.characterId)
+        : !!room.originChatId && r.originChatId === room.originChatId && r.seatNames.includes(seat.name)))
     .sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0)).slice(0, settings.pastLimit)
-    .map((r) => r.memory?.line || r.title);
+    .map(r => {
+      const absent = r.seatNames.filter(n => !room.seats.some(s => s.name === n));
+      return (absent.length ? '[이번 판 불참: ' + absent.join('·') + '] ' : '') + (r.memory?.line || r.title);
+    });
   const personaNote = async (room, user) => {
     try {
       if (!room.originChatId) return '';
@@ -1363,9 +1418,30 @@ export function start(api, opts = {}) {
   const talkOf = (settings) => TALK[settings.talk] || TALK.normal;
   // defer면 호출자가 선택 ID나 판 번호를 검증한 뒤에만 대사를 기록한다.
   // 판 사실·고정 규칙과 어긋나는 토막(없는 칸 수, 안 나온 결과 이름)은 버린다.
+  function failureCode(e) {
+    const msg = String(e?.status || e?.code || '') + ' ' + String(e?.message || '');
+    if (/429|rate.limit|quota/i.test(msg)) return 'limit';
+    if (/401|403|unauthori|forbidden/i.test(msg)) return 'auth';
+    if (/timeout|timed out|abort|시간 초과/i.test(msg)) return 'timeout';
+    if (/network|fetch failed|ECONN|ENOTFOUND|50[0234]|연결 실패/i.test(msg)) return 'network';
+    return 'failed';
+  }
   const tableScene = async (room, user, settings, task, { chooser = null, requestType = 'reaction', maxBeats = 3, defer = false, results = null } = {}) => {
     const key = `${user}:${room.id}`;
-    thinking.set(key, chooser ? chooser.id : 'table'); push(user, room.id);
+    const kind = chooser ? 'choice' : requestType;
+    const req = { kind, started: Date.now(), seat: chooser?.id || 'table' };
+    const pending = requests.get(key) || new Set();
+    pending.add(req); requests.set(key,pending);
+    const original = task;
+    const failScene = code => {
+      const issue = { id: rid('ai'), kind, code, task: chooser ? '' : original, max: maxBeats,
+        revision: room.state?.revision ?? 0, anchor: room.log.at(-1)?.id };
+      if (!defer) room.aiIssue = issue;
+      return { issue, choice:'', why:'', beats:[], proceed:false, dropped:[] };
+    };
+    let timeout;
+    const slow = setTimeout(() => { req.slow = true; push(user,room.id); }, opts.slowMs ?? 10000);
+    thinking.set(key, req.seat); push(user, room.id);
     try {
       const idx = await loadIndex(user);
       const ais = room.seats.filter((s) => !s.me);
@@ -1389,7 +1465,16 @@ export function start(api, opts = {}) {
         korean: await koreanOn(user, settings),
         extra: await pickedText(user, settings, 'talk', { me: me?.name || '', names: ais.map((s) => s.name).join(', ') }),
       });
-      const out = parseLoose(await callLLM(user, msgs, settings));
+      const raw = await Promise.race([
+        callLLM(user, msgs, settings),
+        new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('timeout')), opts.timeoutMs ?? 90000); }),
+      ]);
+      if (!raw) return failScene('empty');
+      if (/^(?:error|오류|생성 실패|HTTP [45]\d\d|Vertex AI stream failed|rate limit|failed to fetch)/i.test(raw))
+        return failScene(failureCode(new Error(raw)));
+      const out = parseLoose(raw);
+      if (out?.error) return failScene(failureCode(new Error(String(out.error?.code || out.error?.message || out.error))));
+      if (!chooser && !Array.isArray(out?.beats) && !out?.say && !out?.proceed) return failScene('format');
       // 선택 발언과 결과 반응 모두 호출 당시 확정된 판만 기준으로 삼는다.
       const choice = typeof out?.choice === 'string' ? out.choice.trim() : '';
       const nums = new Set([1, 2, 3, 4, 5, ...numsIn(board), ...numsIn(chooser ? '' : task)]); // 지도의 칸 번호는 사실 숫자로 치지 않는다
@@ -1432,21 +1517,39 @@ export function start(api, opts = {}) {
       const kept = new Set(beats.map((b) => `${b.seat}|${b.say}`));
       const dropped = all.filter((b) => !kept.has(`${b.seat}|${b.say}`)).map((b) => ({ ts: Date.now(), seat: b.seat, say: str(b.say, 200), act: str(b.act, 120) }));
       if (dropped.length) { log('info', `검증 또는 발화 제한으로 ${dropped.length}개 제외`); if (!defer) noteDropped(room, dropped); }
-      if (!defer) logBeats(room, beats);
+      if (!chooser && !beats.length) {
+        const sc = failScene(all.length ? 'filtered' : out?.beats?.length || out?.say ? 'speaker' : 'silent');
+        sc.dropped = dropped;
+        return sc;
+      }
+      if (!defer) { room.aiIssue = null; logBeats(room, beats); }
       return { choice: chooser ? choice : '', why: cut(str(out?.why, 200), 80), beats, proceed: out?.proceed === true, dropped };
-    } catch (e) { log('warn', `테이블 장면 실패 — ${e?.message || e}`); return { choice: '', why: '', beats: [], proceed: false, dropped: [] }; }
-    finally { thinking.delete(key); }
+    } catch (e) {
+      const code = failureCode(e);
+      log('warn', '테이블 장면 실패 — ' + code);
+      return failScene(code);
+    } finally {
+      clearTimeout(slow); clearTimeout(timeout);
+      pending.delete(req);
+      if (pending.size) thinking.set(key, [...pending].at(-1).seat);
+      else { thinking.delete(key); requests.delete(key); }
+      push(user, room.id);
+    }
   };
-  const sideScene = async (roomId, user, settings, task, { maxBeats = 3, expectedRevision, requestType = 'chat' } = {}) => {
+  const sideScene = async (roomId, user, settings, task, { maxBeats = 3, expectedRevision, expectedAnchor, requestType = 'chat' } = {}) => {
     const snap = await loadRoom(roomId, user);
-    if (!snap || snap.status !== 'open' || (expectedRevision != null && expectedRevision !== (snap.state?.revision ?? 0))) {
+    if (!snap || snap.status !== 'open' || (expectedAnchor && expectedAnchor !== snap.log.at(-1)?.id) || (expectedRevision != null && expectedRevision !== (snap.state?.revision ?? 0))) {
       return { beats: [], proceed: false, stale: true };
     }
     const revision = snap.state?.revision ?? 0;
+    const anchor = snap.log.at(-1)?.id;
     const sc = await tableScene(snap, user, settings, task, { requestType, maxBeats, defer: true, results: new Set(recentResults(snap)) });
     const current = await withRoom(roomId, user, async room => {
       if (room.status !== 'open' || (room.state?.revision ?? 0) !== revision) return false;
-      if (sc.beats.length || sc.dropped?.length) {
+      if (room.log.at(-1)?.id !== anchor) return false;
+      if (sc.issue || room.aiIssue || sc.beats.length || sc.dropped?.length) {
+        room.legacyReply = false;
+        room.aiIssue = sc.issue || null;
         logBeats(room, sc.beats); noteDropped(room, sc.dropped); await saveRoom(room, user);
       }
       return true;
@@ -1473,7 +1576,7 @@ export function start(api, opts = {}) {
 
   // 흐름 묶기: 정리 안 된 기록이 기준을 넘으면 최근 몇 개만 남기고 정리(실패하면 다음에)
   const maybeFlow = async (room, user, settings) => {
-    if (settings.talk === 'off') return; // 말 양 끔 = 모델 안 부름(흐름 정리도)
+    if (currentIssue(room) || settings.talk === 'off') return; // 말 양 끔 = 모델 안 부름(흐름 정리도)
     const pending = room.log.length - room.flowedUpto;
     if (pending < settings.flowAt) return;
     const upto = room.log.length - Math.min(16, Math.floor(settings.flowAt / 3));
@@ -1567,6 +1670,7 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
           const sc = await tableScene(room, user, settings, task, {
             chooser: seat, maxBeats: 1, defer: true, results: new Set([...recentResults(room), ...st.results.map(r => r.n)]),
           });
+          if (sc.issue) { room.aiIssue = sc.issue; return; }
           noteDropped(room, sc.dropped);
           pick = opts.find(o => o.id === sc.choice);
           if (pick) {
@@ -1583,6 +1687,7 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
         ? reactionFor(room, events, before, settings) : null;
       // 실제 사건을 먼저 저장한다. 화면이 이를 재생하는 동안 반응 생성을 시작한다.
       await beat(reaction);
+      if (currentIssue(room)) return;
     }
   };
   const runAI = (roomId, user) => {
@@ -1601,7 +1706,7 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
           const stop = await serial(`room:${user}:${roomId}`, async () => {
             const room = await loadRoom(roomId, user);
             if (!room || room.status !== 'open' || room.game !== 'yut' || !room.state) { pendingReact.delete(key); return true; }
-            if (!['throw', 'move'].includes(room.state.phase)) return true;
+            if (currentIssue(room) || !['throw', 'move'].includes(room.state.phase)) return true;
             const seat = curSeat(room);
             if (!seat || seat.me) return true;
             const beat = async reaction => {
@@ -1617,7 +1722,7 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
             await aiTurn(room, user, settings, beat);
             await maybeFlow(room, user, settings);
             await saveRoom(room, user);
-            return settings.autoRun === 'step';
+            return !!currentIssue(room) || settings.autoRun === 'step';
           });
           push(user, roomId);
           if (stop) break;
@@ -1635,12 +1740,17 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
   // ── 화면에 보낼 방 ──
   const publicRoom = (room, user) => {
     const st = room.state;
-    const { dropped, ...visible } = room;
+    const { dropped, aiIssue, legacyReply, ...visible } = room;
+    const issue = currentIssue(room) || recoverable(room);
+    const req = requests.get(user + ':' + room.id)?.values().next().value;
+    const pending = req ? { kind:req.kind, slow:!!req.slow || Date.now() - req.started >= (opts.slowMs ?? 10000) } : null;
     const me = room.seats.find((s) => s.me);
     const myTurn = !!(st && room.status === 'open' && st.phase !== 'over' && actorId(st) === me?.id);
     const names = st ? nameList(room) : [];
     return {
       ...visible,
+      aiPending: pending,
+      aiIssue: issue ? { id:issue.id, kind:issue.kind, code:issue.code } : null,
       log: room.log.slice(-200),
       myTurn,
       options: myTurn && st.phase === 'move' ? yutOptions(st).map((o) => ({ ...o, label: optionLabel(o, names) })) : [],
@@ -1777,11 +1887,13 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
       if (!t) throw new Error('할 말을 적어 주세요.');
       const settings = await loadSettings(user);
       const T = talkOf(settings);
-      let chatLimit = T.chat, expectedRevision, aiTurnNow = false, wantGo = false, task = '';
+      let chatLimit = T.chat, expectedRevision, expectedAnchor, aiTurnNow = false, wantGo = false, task = '';
       await withRoom(roomId, user, async (room) => {
         const me = room.seats.find((s) => s.me);
         if (room.status !== 'open') throw new Error('이미 마무리한 방이에요.');
+        room.legacyReply = false;
         logPush(room, { kind: 'chat', seat: me.id, text: t });
+        expectedAnchor = room.log.at(-1)?.id;
         await saveRoom(room, user); push(user, room.id);
         const st = room.state;
         expectedRevision = st?.revision ?? 0;
@@ -1796,7 +1908,7 @@ ${named.length ? `${named.map((s) => s.name).join(', ')}은(는) 불렸으니 �
         return room;
       });
       let go = wantGo;
-      if (task) { const sc = await sideScene(roomId, user, settings, task, { expectedRevision, maxBeats: wantGo ? Math.min(2, chatLimit) : chatLimit }); go = !sc.stale && aiTurnNow && (wantGo || sc.proceed); }
+      if (task) { const sc = await sideScene(roomId, user, settings, task, { expectedRevision, expectedAnchor, maxBeats: wantGo ? Math.min(2, chatLimit) : chatLimit }); go = !sc.stale && !sc.issue && aiTurnNow && (wantGo || sc.proceed); }
       const room = await withRoom(roomId, user, async room => {
         if (room.status !== 'open' || (room.state?.revision ?? 0) !== expectedRevision) go = false;
         else { await maybeFlow(room, user, settings); await saveRoom(room, user); }
@@ -1805,7 +1917,37 @@ ${named.length ? `${named.map((s) => s.name).join(', ')}은(는) 불렸으니 �
       if (go) runAI(roomId, user);
       return { room: publicRoom(room, user) };
     },
-    async nudge({ roomId }, user) { runAI(roomId, user); const room = await loadRoom(roomId, user); return { room: room ? publicRoom(room, user) : null }; },
+    async retryAI({ roomId, issueId }, user) {
+      const key = user + ':' + roomId;
+      if (retrying.has(key) || running.has(key) || thinking.has(key)) throw new Error('아직 응답을 기다리고 있어요.');
+      retrying.add(key);
+      try {
+        const settings = await loadSettings(user);
+        if (settings.talk === 'off') throw new Error('설정에서 말 양을 켜 주세요.');
+        const issue = await withRoom(roomId, user, async room => {
+          const issue = currentIssue(room) || recoverable(room);
+          if (!issue || !issueId || issue.id !== issueId) throw new Error('이미 처리했거나 판이 바뀐 응답이에요.');
+          if (issue.kind === 'choice') {
+            if (room.state.phase !== 'move' || curSeat(room)?.me) throw new Error('선택 차례가 바뀌었어요.');
+            room.aiIssue = null; await saveRoom(room,user);
+          }
+          return issue;
+        });
+        if (issue.kind === 'choice') runAI(roomId,user);
+        else await sideScene(roomId,user,settings,issue.task,{ requestType:issue.kind, maxBeats:issue.max,
+          expectedRevision:issue.revision, expectedAnchor:issue.anchor });
+        return { room: publicRoom(await loadRoom(roomId,user),user) };
+      } finally { retrying.delete(key); }
+    },
+    async nudge({ roomId }, user) {
+      if (retrying.has(user + ':' + roomId)) throw new Error('응답을 다시 받고 있어요.');
+      const room = await withRoom(roomId,user,async room => {
+        if (currentIssue(room)) { room.aiIssue = null; await saveRoom(room,user); }
+        return room;
+      });
+      runAI(roomId,user);
+      return { room:publicRoom(room,user) };
+    },
     // 닫기·마무리: 흐른 이야기 시간을 정하고 기억 묶음을 만든다
     async close({ roomId, minutes }, user) {
       const settings = await loadSettings(user);

@@ -1,7 +1,7 @@
 // 가짜 호스트로 백엔드 흐름 확인(실제 Lumiverse·모델 호출 없음). 실행: node --test test/backend.mock.test.js
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { playContext, checkedMemory, sceneFits, linkMode, applyThrow, rollOrder, actorId, sideMembers, newYut, yutBoardText, yutAuto } from '../src/core.js';
+import { parseBeats, rosterNote, playContext, checkedMemory, sceneFits, linkMode, applyThrow, rollOrder, actorId, sideMembers, newYut, yutBoardText, yutAuto } from '../src/core.js';
 import { start, cleanRoom } from '../src/backend.js';
 
 function fakeHost() {
@@ -701,4 +701,121 @@ test('말을 건 상대의 정상적인 첫 반응은 남기고 이월 주장은
   ]})});
   const result=await f.ask('chat',{roomId:room.id,text:'태오 나 잘했지?'});
   assert.deepEqual(result.room.log.filter(l=>l.kind==='say').map(l=>l.text),['응?','잘했어!']);
+});
+
+test('현재 인원은 사용자를 포함하고 화자 이름의 일부만으로 배정하지 않는다', () => {
+  const {room}=fixture();
+  room.seats.push({id:'s2',name:'태오진'}, {id:'s3',name:'지수'});
+  assert.match(rosterNote(room), /사용자 포함 총 4명/);
+  assert.equal(sceneFits(room,'그럼 오늘 셋이서 하는 거예요? 인원이 홀수잖아요.'),false);
+  const beats=parseBeats({beats:['태','태오진','신우','태오(별명)','없는이'].map(who=>({who,say:'안녕'}))},room);
+  assert.deepEqual(beats.map(b=>b.seat),['s2','s1']);
+});
+
+test('호명한 사람·대상과 지난 판 불참자를 명시한다', async () => {
+  const f=fakeHost(); start(f.api,{delay:0});
+  const first=await f.ask('open',{chatId:'chat1',seats:['tae','ha']});
+  await f.ask('close',{roomId:first.room.id});
+  const {room}=await f.ask('open',{chatId:'chat1',seats:['tae']});
+  await f.ask('chat',{roomId:room.id,text:'태오, 미안해.'});
+  const body=f.calls.at(-1).messages[1].content;
+  assert.match(body,/이번 판 불참: 하윤/);
+  assert.match(body,/신우 → 태오: 태오, 미안해/);
+});
+
+test('연결 실패 후 재입장과 중복 재시도: 채팅·판은 그대로, 응답은 한 번만', async () => {
+  const f=fixture();
+  f.api.generate.quiet=async()=>{throw new Error('429 private-provider-detail')};
+  const fail=(await f.ask('chat',{...f.args,text:'안녕'})).room;
+  assert.equal(fail.aiIssue.code,'limit');
+  assert.ok(!JSON.stringify(fail).includes('private-provider-detail'));
+  start(f.api,{delay:0});
+  const args={...f.args,issueId:fail.aiIssue.id};
+  assert.deepEqual((await f.ask('room',f.args)).room.aiIssue,fail.aiIssue);
+  const gate=Promise.withResolvers(), entered=Promise.withResolvers();
+  f.api.generate.quiet=async()=>{entered.resolve();return gate.promise};
+  const retry=f.ask('retryAI',args);
+  await entered.promise;
+  await assert.rejects(f.ask('retryAI',args),/기다리고/);
+  gate.resolve({content:JSON.stringify({proceed:true,beats:[{who:'태오',say:'왔어?'}]})});
+  const ok=(await retry).room;
+  assert.deepEqual(ok.state,fail.state);
+  assert.equal(ok.aiIssue,null);
+  assert.deepEqual(ok.log.map(l=>l.kind),['chat','say']);
+  await assert.rejects(f.ask('retryAI',args),/이미 처리/);
+});
+
+test('이동 선택 연결 실패는 던지거나 임의로 옮기지 않고 같은 선택지에서 재시도한다', async () => {
+  const f=fixture(), st=f.state;
+  st.turn=1; st.phase='move'; st.results=[{n:'개',v:2}]; st.players[1].pos[0]='o2';
+  f.api.generate.quiet=async()=>{throw new Error('fetch failed')};
+  await f.ask('nudge',f.args);
+  let r;
+  for(let i=0;i<100;i++){
+    r=(await f.ask('room',f.args)).room;
+    if(!r.running)break;
+    await new Promise(resolve=>setTimeout(resolve,5));
+  }
+  assert.equal(r.aiIssue.kind,'choice');
+  assert.equal(r.aiIssue.code,'network');
+  assert.deepEqual(r.state,st);
+  f.api.generate.quiet=async()=>({content:JSON.stringify({choice:'0:o2',beats:[{who:'태오',say:'간다!'}]})});
+  await f.ask('retryAI',{...f.args,issueId:r.aiIssue.id});
+  const end=await waitIdle(f.ask,r.id);
+  assert.deepEqual(end.log.filter(l=>l.ev).map(l=>l.ev.type),['move']);
+  assert.equal(end.state.players[1].pos[0],'o4');
+});
+
+test('잡기 후 반응 재시도는 이동과 추가 던짐을 중복하지 않는다', async () => {
+  const f=fixture(), st=f.state;
+  st.phase='move'; st.results=[{n:'개',v:2}]; st.players[1].pos[0]='o2';
+  f.api.generate.quiet=async()=>({content:''});
+  await f.ask('move',{...f.args,optId:'0:home'});
+  const failed=await waitIdle(f.ask,f.room.id);
+  assert.equal(failed.aiIssue.kind,'reaction');
+  assert.equal(failed.aiIssue.code,'empty');
+  f.api.generate.quiet=async()=>({content:JSON.stringify({beats:[{who:'태오',say:'잡혔네!'}]})});
+  const ok=(await f.ask('retryAI',{...f.args,issueId:failed.aiIssue.id})).room;
+  assert.deepEqual(ok.state,failed.state);
+  assert.deepEqual(ok.log.filter(l=>l.ev).map(l=>l.ev.type),['move','capture']);
+  assert.equal(ok.log.at(-1).text,'잡혔네!');
+});
+
+test('지연과 시간 초과 표시, 늦게 도착한 답변은 저장하지 않는다', async () => {
+  const f=fakeHost(); start(f.api,{delay:0,slowMs:5,timeoutMs:120});
+  const {room}=await f.ask('open',{chatId:'chat1',seats:['tae']});
+  const gate=Promise.withResolvers(), entered=Promise.withResolvers();
+  f.api.generate.quiet=async()=>{entered.resolve();return gate.promise};
+  const chat=f.ask('chat',{roomId:room.id,text:'안녕'});
+  await entered.promise;
+  await new Promise(resolve=>setTimeout(resolve,18));
+  assert.equal((await f.ask('room',{roomId:room.id})).room.aiPending.slow,true);
+  const x=(await chat).room;
+  assert.equal(x.aiIssue.code,'timeout');
+  gate.resolve({content:JSON.stringify({beats:[{who:'태오',say:'늦었어'}]})});
+  await f.ask('start',{roomId:room.id});
+  await assert.rejects(f.ask('retryAI',{roomId:room.id,issueId:x.aiIssue.id}),/판이 바뀐/);
+  assert.ok(!(await f.ask('room',{roomId:room.id})).room.log.some(l=>l.kind==='say'));
+});
+
+test('구버전 미응답 대화 복구는 현재 판을 그대로 둔다', async () => {
+  const f=fixture();
+  delete f.room.aiIssue; delete f.room.legacyReply;
+  f.room.log.push({id:'l1',kind:'chat',seat:'me',text:'왜 조용해?'},{id:'l2',kind:'game',seat:'me',text:'던짐'});
+  const before=(await f.ask('room',f.args)).room;
+  assert.equal(before.aiIssue.code,'legacy');
+  const ok=(await f.ask('retryAI',{...f.args,issueId:before.aiIssue.id})).room;
+  assert.equal(ok.aiIssue,null);
+  assert.deepEqual(ok.state,before.state);
+  assert.equal(ok.log.filter(l=>l.kind==='chat').length,1);
+});
+
+test('진행 신호만 있고 대사가 없으면 미응답으로 표시하고 차례를 넘기지 않는다', async () => {
+  const f=fixture();
+  f.state.turn=1;
+  f.api.generate.quiet=async()=>({content:'{"proceed":true,"beats":[]}'});
+  const r=(await f.ask('chat',{...f.args,text:'왜 말이 없어?'})).room;
+  assert.equal(r.aiIssue.code,'silent');
+  assert.equal(r.running,false);
+  assert.deepEqual(r.state,f.state);
 });

@@ -636,6 +636,10 @@ export const numsIn = (text) => new Set([...String(text || '').matchAll(/\d+/g)]
 export function sceneFits(room, text, speaker = '') {
   if (linkMode(room) && !/만나면|만나서|다음에 만나|만났을 때/.test(text) &&
       /(?:국물|네가 남긴|니가 남긴|네 것|네 거).{0,20}(?:내가|제가).{0,6}떠먹|(?:내가|제가).{0,6}(?:네가 남긴|니가 남긴|네 국물).{0,8}떠먹|(?:네|니|너|당신)(?:가|의)? (?:그릇|접시|국물).{0,12}(?:덜어|먹어|떠먹)|한 (?:그릇|냄비).{0,8}(?:같이|나눠)|옆자리에서.{0,10}(?:건네|집어)/.test(text)) return false;
+  const count = text.match(/(?:우리|오늘|지금|없이|여기|^)[^.!?]{0,12}?(둘|셋|넷|두 명|세 명|네 명|[234]명)(?:이서|뿐|밖에|이잖|인 거|이니까|이야)/);
+  const number = { '둘':2, '셋':3, '넷':4, '두 명':2, '세 명':3, '네 명':4 };
+  if (count && !/팀|우리끼리|빼고|다음 판/.test(text) && (number[count[1]] || parseInt(count[1],10)) !== room.seats.length) return false;
+  if (/인원(?:이|은)?\s*홀수/.test(text) && room.seats.length % 2 === 0) return false;
   const st = room.state;
   if (!st?.players || room.game !== 'yut') return true;
   const resultWord = /(?:^|[\s“"'(,.!?])(?:윷|모|빽도|걸|개|도|결과)(?:은|는|을|를|부터)?(?=\s|$)/;
@@ -850,6 +854,8 @@ Format rules: write beats in order, respecting max_beats in [이번 요청]. cho
 export const GUIDES = {
   talk: `TABLE TALK GUIDE
 - This is live game chatter with {{me}}, not narration. Write what people say out loud in that moment: short, quick, reacting to each other. Where they are and how they are connected (same room, voice channel…) follows [장소], the cards and the log; keep it consistent.
+- [현재 참가자] is the complete live roster, including the user. Past memories, card examples and mentions do not add seats or transfer promises. Never address an absent person, count only the AI seats, or assume a bystander owes a previous bet.
+- Before each beat check who is speaking, who they address, whose piece moved and whose was captured. An apology belongs to its addressee. A bystander can comment but must not claim it was made to them. In solo play each player owns only their own pieces.
 - VOICE IS SACRED: each person keeps the speech level (반말/존댓말), the way they address each person, tone and manner from their card (말투 first) in every beat. Never drift into a generic polite voice, and never let one person's tone leak into another's.
 - Be creative within the character, not repetitive. A catchphrase or signature habit is seasoning, not a must: use it only when it fits the moment, at most once in a scene, and not again in the next scene. Never reuse the same joke, image, sentence opening or line shape from [최근 기록]; vary rhythm and topic. Lines listed as 「말버릇 주의」 are overused: say it another way.
 - max_beats is a ceiling. Prefer one direct reply. A second voice needs its own stake or a new angle. No roll call, commentary duty or automatic last word. Usually omit act. In voice chat favor audible cues. Never assume proximity from the game, a team or a meal bet.
@@ -1017,6 +1023,25 @@ export function playContext(room) {
   ].filter(Boolean).join('\n');
 }
 
+export function rosterNote(room) {
+  const people = room.seats.map(s => s.name + (s.me ? '(사용자)' : ''));
+  const sides = room.state?.players || [];
+  const teams = sides.some(p => p.members?.length > 1);
+  return `[현재 참가자] 사용자 포함 총 ${people.length}명 · ${people.join(' / ')}. ` +
+    (teams ? '소속: ' + sides.map(p => seatName(room,p.seat)).join(' / ') : '개인전. 각자 자기 말만 소유한다.') +
+    ' 이 명단 밖의 사람은 불참. 과거 기억에 나온 인물·약속은 이번 판과 구별한다.';
+}
+function recentRoles(room) {
+  const events = room.log.filter(l => l.ev?.type === 'capture').slice(-3);
+  const spoken = room.log.filter(l => l.kind === 'say' || l.kind === 'chat').slice(-6);
+  const lines = events.map(l => `잡은 사람 ${seatName(room,l.seat)} → 잡힌 쪽 ${seatName(room,l.ev.victim)} (${nodeName(l.ev.to || l.ev.at)})`);
+  for (const l of spoken) {
+    const addressed = room.seats.filter(s => s.id !== l.seat && s.name && l.text.trim().startsWith(s.name)
+      && /^(?:님|씨|아|야|형|누나|오빠|언니)?[\s,!.?~]/.test(l.text.trim().slice(s.name.length)));
+    if (addressed.length === 1) lines.push(`${seatName(room,l.seat)} → ${addressed[0].name}: ${cut(l.text,65)}`);
+  }
+  return lines.length ? '[최근 사건·호명 방향]\n' + lines.join('\n') : '';
+}
 export function buildTableMessages({ room, cast, me = '', meNote = '', rel = '', board = '', task, requestType = 'chat', recent = 24, trackers = [], maxBeats = 5, rules = '', korean = false, extra = '' }) {
   const names = cast.map((c) => c.seat.name);
   const vars = { me: me || '나', game: GAMES[room.game]?.name || room.game, names: names.join(', ') };
@@ -1036,14 +1061,14 @@ export function buildTableMessages({ room, cast, me = '', meNote = '', rel = '',
     `[테이블의 사람들 — 네가 굴릴 인물]${NL}${people.join(NL + NL)}`,
     `[${me || '나'} — 사용자, 쓰지 않음]${meNote ? NL + meNote : ''}`,
     room.story?.place ? `[장소] ${room.story.place}${room.story.startAt != null ? ` · 시작 ${fmtLabel(room.story.startAt)}` : ''}` : '',
-    linkNote(room),
+    linkNote(room), rosterNote(room),
     past.length ? `[지난 놀이 기억 — 인물별]${NL}${past.join(NL)}` : '',
     rel ? `[현재 관계]${NL}${rel}` : '',
     room.flow.length ? `[앞부분 흐름]${NL}${room.flow.join(NL)}` : '',
     personal.length ? `[개인 트래커 — 각자 자기 정보만 안다]${NL}${personal.join(NL)}` : '',
     trackers.length ? `[트래커]${NL}${trackers.map(trackerLine).join(NL)}` : '',
     log.length ? `[최근 기록]${NL}${log.join(NL)}` : '',
-    playContext(room),
+    recentRoles(room), playContext(room),
     board ? `[판 — 엔진 사실, 이것만 믿는다]${NL}${board}` : '',
     room.stake && room.state?.winner != null ? `[확정된 약속] ${stakeText(room)}` : '',
     `[이번 요청] request_type=${requestType} · max_beats=${maxBeats} (1~${maxBeats}개)`,
@@ -1057,7 +1082,10 @@ export function parseBeats(out, room) {
   const find = (n) => {
     const x = str(n, 40).trim();
     if (!x) return null;
-    return ais.find((s) => s.name === x) || ais.find((s) => x.includes(s.name) || s.name.includes(x)) || null;
+    // 부분 문자열로 첫 사람을 찍지 않는다. 이름(별칭) 형태만 명시적으로 허용한다.
+    const exact = room.seats.filter(s => s.name === x);
+    const matches = exact.length ? exact : room.seats.filter(s => s.name === x.replace(/\s*[(（][^()（）]*[)）]$/, '').trim());
+    return matches.length === 1 && !matches[0].me ? matches[0] : null;
   };
   const beats = [];
   for (const b of (Array.isArray(out?.beats) ? out.beats : []).slice(0, 8)) {
@@ -1067,7 +1095,7 @@ export function parseBeats(out, room) {
     const say = cleanSay(b?.say);
     if (act || say) beats.push({ seat: s.id, act, say });
   }
-  if (!beats.length && out?.say && ais.length === 1) beats.push({ seat: ais[0].id, act: '', say: cleanSay(out.say) });
+  if (!beats.length && !out?.beats?.length && !out?.who && out?.say && ais.length === 1) beats.push({ seat: ais[0].id, act: '', say: cleanSay(out.say) });
   return beats;
 }
 // 흐름 정리·마무리: 기억 글 지침 + 고른 프리셋 블록(extra) + 한국어 자연화(korean). names = 「시르(본명 백연희)」 같은 이름 줄.

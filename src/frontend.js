@@ -308,7 +308,7 @@ export function setup(ctx) {
   const act = async (type, extra = {}, after) => {
     if (S.busy) return;
     S.busy = true; S.error = ''; render();
-    try { const r = await ask(type, extra, 180000); if ((type === 'move' || type === 'throw') && revealing() && !gameAhead()) skipAll(); if (r.room) setRoom(r.room); after?.(r); } catch (e) { S.error = e.message; }
+    try { const r = await ask(type, extra, 180000); if ((type === 'move' || type === 'throw') && revealing() && !gameAhead()) skipAll(); if (r.room && (type !== 'retryAI' || S.roomId === r.room.id)) setRoom(r.room); after?.(r); } catch (e) { S.error = e.message; }
     S.busy = false; render();
   };
   const enter = async (id) => { skipAll(); S.shownRoom = ''; S.roomId = id; S.view = 'room'; S.tab = 'talk'; S.pickTo = null; S.trDraft = null; S.room = null; await refreshRoom(); render(); };
@@ -657,6 +657,7 @@ export function setup(ctx) {
       el('div', { class: 'tw-side' }, [
         el('div', { class: 'tw-tabs' }, [['talk', '대화'], ['log', '기록'], ['rules', `규칙${r.rules?.length ? ` +${r.rules.length}` : ''}`], ['tracker', `트래커${r.trackers.length ? ` ${r.trackers.length}` : ''}`], ...(r.status === 'closed' ? [['memory', '기억']] : [])].map(([k, t]) => el('button', { class: S.tab === k ? 'on' : '', text: t, onclick: () => { S.tab = k; render(); } }))),
         S.tab === 'rules' ? rulesView(r) : S.tab === 'tracker' ? trackerView(r) : S.tab === 'memory' ? el('div', { class: 'tw-log' }, [memoryCard(S.st?.rooms.find((x) => x.id === r.id) || r)]) : S.tab === 'log' ? logView(r) : talkView(r),
+        aiStatus(r),
         talkInput(r),
       ]),
     ]);
@@ -896,7 +897,7 @@ export function setup(ctx) {
           el('div', { class: 'm', style: 'text-align:center', text: `「${cur}」은 정확히 ${STEP_TXT[cur]}. 파란 점선 = 말이 가는 길, 파란 칸을 누르거나 아래에서 어느 말을 옮길지 고르세요.` }),
           el('div', { class: 'tw-opts' }, list.map((o) => el('button', { class: 'tw-btn', text: o.label, disabled: S.busy, onclick: () => { S.pickTo = null; S.pickR = null; act('move', { roomId: r.id, revision: st.revision ?? 0, optId: o.id }); } }))));
       } else if (busyAI) box.append(el('div', { class: 'tw-wait' }, [dots(), r.thinking === 'table' ? ' 다들 반응하는 중' : r.thinking ? ` ${r.seats.find((s) => s.id === r.thinking)?.name || ''}이(가) 고민 중` : ` ${cur?.name || ''} 차례`]));
-      else box.append(el('button', { class: 'tw-btn pri tw-next', text: `다음 ▶ ${cur?.name || ''} 차례`, disabled: S.busy, onclick: () => act('nudge', { roomId: r.id }) }));
+      else box.append(el('button', { class: 'tw-btn pri tw-next', text: r.aiIssue?.kind === 'choice' ? '↻ 이동 선택 재시도' : r.aiIssue ? '응답 건너뛰고 다음 차례' : `다음 ▶ ${cur?.name || ''} 차례`, disabled: S.busy, onclick: () => r.aiIssue?.kind === 'choice' ? act('retryAI', {roomId:r.id,issueId:r.aiIssue.id}) : act('nudge', { roomId: r.id }) }));
       if (S.closing != null) box.append(el('div', { class: 'tw-card', style: 'margin:0' }, [
         el('div', { class: 'm', text: '방을 닫으면 기억 묶음을 만들어 본편에 넘겨요(말 양 끔이면 모델 호출 없음). 이 놀이에 흐른 이야기 시간:' }),
         el('div', { class: 'tw-in', style: 'margin-top:6px' }, [
@@ -909,6 +910,32 @@ export function setup(ctx) {
       box.append(el('div', { class: 'tw-row' }, [el('span', { class: 'tw-res', text: '본편에 넣을 기억:' }), modeSeg(r)]));
     }
     return box;
+  }
+  function aiStatus(r) {
+    if (r.status !== 'open') return null;
+    const pending = r.aiPending, issue = r.aiIssue;
+    const label = {chat:'대화', reaction:'판 반응', choice:'이동 선택'};
+    if (pending) return el('div', { role:'status', class: pending.slow ? 'tw-err' : 'm',
+      style:'padding:8px 12px;flex:none', text: pending.slow
+        ? 'AI 응답 지연 · ' + label[pending.kind] + ' 생성 중 (10초 경과)'
+        : 'AI · ' + label[pending.kind] + ' 생성 중…' });
+    if (!issue || S.st?.settings?.talk === 'off') return null;
+    const reasons = {
+      limit:'요청 한도에 걸렸어요. 잠시 후 다시 시도해 주세요.',
+      auth:'인증 또는 권한 오류예요. AI 연결 설정을 확인해 주세요.',
+      network:'AI 서버에 연결하지 못했어요.', timeout:'응답 시간이 초과됐어요. 이전 요청에도 비용이 발생할 수 있어요.',
+      empty:'AI가 빈 답변을 보냈어요.', format:'답변 형식을 읽지 못했어요.',
+      speaker:'누가 한 말인지 확인할 수 없어요.', filtered:'판이나 상황과 맞는 답변이 없어요.',
+      silent:'AI가 대사를 보내지 않았어요.', legacy:'답이 없는 마지막 대화가 있어요. 이전 버전이라 원인은 알 수 없어요.',
+      failed:'AI 요청을 완료하지 못했어요.',
+    };
+    return el('div', { class:'tw-err', role:'status', style:'margin:6px 10px;flex:none' }, [
+      el('div', {text:label[issue.kind] + ' · ' + (reasons[issue.code] || reasons.failed)}),
+      el('button', {class:'tw-btn', style:'margin-top:6px', disabled:S.busy || S.talking || r.running || !!r.thinking,
+        text:issue.kind === 'choice' ? '↻ 같은 수로 다시 선택' : '↻ 응답 다시 받기',
+        title:'현재 판에서 AI를 다시 호출해요. API 비용이 발생할 수 있어요.',
+        onclick:() => act('retryAI',{roomId:r.id,issueId:issue.id})}),
+    ]);
   }
   function talkInput(r) {
     if (r.status !== 'open') return null;
