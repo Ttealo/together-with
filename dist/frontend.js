@@ -1550,7 +1550,7 @@ width:100%;height:100%;display:flex;flex-direction:column;background:var(--tw-bg
 @keyframes tw-money{from{opacity:0;transform:translateY(10px) scale(.7)}to{opacity:1;transform:none}}
 @keyframes tw-construct{0%{transform:scale(.3)}55%{transform:scale(1.25)}100%{transform:none}}
 }
-.tw-pair{--edge:clamp(34px,9cqw,70px);display:flex;justify-content:center;gap:calc(var(--edge)*.58);padding:calc(var(--edge)*.26) 0}
+.tw-pair{--edge:clamp(40px,11cqw,82px);display:flex;justify-content:center;gap:calc(var(--edge)*.58);padding:calc(var(--edge)*.26) 0}
 .tw-d6{width:var(--edge);height:var(--edge);perspective:500px;border-radius:22%;box-shadow:0 5px 0 #9e673937,0 8px 14px #80552b33}
 .tw-cube{position:relative;width:100%;height:100%;transform-style:preserve-3d;transform:translateZ(calc(var(--edge)*-.5)) rotateX(var(--rx)) rotateY(var(--ry))}
 .tw-pips{position:absolute;inset:0;display:grid;grid-template:repeat(3,1fr)/repeat(3,1fr);place-items:center;background:linear-gradient(140deg,#fff,#fff1d3);padding:9%;border:2px solid #673f26;border-radius:20%;backface-visibility:hidden;box-shadow:inset 0 -3px #edcd9b}
@@ -1565,13 +1565,13 @@ width:100%;height:100%;display:flex;flex-direction:column;background:var(--tw-bg
 .tw-meter i{width:3cqw;height:1.3cqw;background:#edd9b6;border-radius:2cqw}
 .tw-meter i.lit{background:#e88129}
 @media(prefers-reduced-motion:no-preference){
-.tw-pair.rolling .tw-cube{animation:tw-cast calc(740ms * var(--tempo)) cubic-bezier(.15,.55,.38,1) calc(-1 * var(--elapsed)) both}
-.tw-pair.rolling .tw-d6:nth-child(2) .tw-cube{animation-duration:calc(810ms * var(--tempo))}
+.tw-pair.rolling .tw-cube{animation:tw-cast calc(var(--roll-time) * .85) cubic-bezier(.32,.08,.45,1) calc(-1 * var(--elapsed)) both}
+.tw-pair.rolling .tw-d6:nth-child(2) .tw-cube{animation-duration:var(--roll-time)}
 @keyframes tw-cast{
-  0%{transform:translateY(-60%) translateX(calc(var(--spin)*-55%)) scale(.6) rotateX(540deg) rotateY(450deg)}
-  45%{transform:translateY(10%) rotateX(280deg) rotateY(calc(270deg * var(--spin)))}
-  70%{transform:translateY(-23%) rotateX(100deg) rotateY(calc(120deg * var(--spin)))}
-  100%{transform:translateZ(calc(var(--edge)*-.5)) rotateX(var(--rx)) rotateY(var(--ry))}
+  0%{transform:translate3d(calc(var(--spin)*-42%),-35%,calc(var(--edge)*-.5)) rotateX(calc(var(--rx) + 360deg)) rotateY(calc(var(--ry) + var(--spin)*360deg))}
+  60%{transform:translate3d(0,4%,calc(var(--edge)*-.5)) rotateX(calc(var(--rx) + 75deg)) rotateY(calc(var(--ry) + var(--spin)*85deg))}
+  80%{transform:translate3d(0,-8%,calc(var(--edge)*-.5)) rotateX(calc(var(--rx) + 16deg)) rotateY(calc(var(--ry) + var(--spin)*20deg))}
+  100%{transform:translate3d(0,0,calc(var(--edge)*-.5)) rotateX(var(--rx)) rotateY(var(--ry))}
 }}
 .tw-estate{container-type:inline-size;flex:none;max-width:100%;text-align:center;font-size:13px}
 .tw-grid{display:grid;grid-template:repeat(9,1fr)/repeat(9,1fr);width:100%;aspect-ratio:1;gap:2px;background:#633e32;border:3px solid #633e32;border-radius:4cqw;overflow:hidden}
@@ -1747,13 +1747,16 @@ export function setup(ctx) {
     S.room = room;
     play();
   }
+  // 땅따먹기 기본 재생 시간(ms). 한 칸마다 착지 후 시선이 따라올 시간을 둔다.
+  const ESTATE_MS = { roll:2000, read:2600, hop:380, step:600, crossing:1000, arrival:2000,
+    settle:2800, card:4200, win:5000, event:1700 };
   const PACE = { slow: 1.6, normal: 1, fast: 0.5 };
   const STEP = { 빽도: -1, 도: 1, 개: 2, 걸: 3, 윷: 4, 모: 5 };
   let playing = false, token = 0, typeT = null;
   const pace = () => PACE[S.st?.settings?.pace] ?? 1;
   const wait = (ms, my) => new Promise((res) => setTimeout(() => res(my === token), ms * pace()));
   const reveal = (id) => { S.shown.add(id); S.fresh = id; };
-  function stopPlay() { token++; playing = false; S.curGame = false; S.fx = null; S.typing = null; clearInterval(typeT); }
+  function stopPlay() { token++; S.fx?.advance?.(); playing = false; S.curGame = false; S.fx = null; S.typing = null; clearInterval(typeT); }
   async function play() {
     if (playing || !S.queue.length || !S.room) { render(); return; }
     playing = true;
@@ -1779,12 +1782,27 @@ export function setup(ctx) {
         dice:estate.dice,sum:estate.sum,rolling:motion.roll&&!reduced,reduced,started:Date.now()};
       if(fx.rolling){
         render();
-        if(!await wait(820,my))return false;
+        if(!await wait(ESTATE_MS.roll,my))return false;
         fx.rolling=false;
       }
       if(motion.roll){
-        render();
-        if(!await wait(reduced?300:560,my))return false;
+        // 확인 버튼은 화면 재생만 이어간다. 이동과 재굴림 요청은 새로 보내지 않는다.
+        if(path.length){
+          const continued=await new Promise(resolve=>{
+            let timer;
+            fx.advance=()=>{
+              clearTimeout(timer);
+              fx.advance=null;
+              resolve(my===token);
+            };
+            if(S.st?.settings?.estateDice!=='manual')timer=setTimeout(fx.advance,ESTATE_MS.read*pace());
+            render();
+          });
+          if(!continued)return false;
+        }else{
+          render();
+          if(!await wait(ESTATE_MS.read,my))return false;
+        }
       }
       if(path.length){
         fx.walking=true;
@@ -1792,11 +1810,11 @@ export function setup(ctx) {
         for(const pos of path){
           fx.step++;
           paintEstateStep(root,fx,r.state.tiles);
-          if(!await wait(reduced?65:pos===0?360:195,my))return false;
+          if(!await wait(pos===0?ESTATE_MS.crossing:ESTATE_MS.step,my))return false;
         }
         fx.arrived=true;
         render();
-        if(!await wait(reduced?260:590,my))return false;
+        if(!await wait(ESTATE_MS.arrival,my))return false;
       }
       S.fx=null;
     }
@@ -1816,7 +1834,9 @@ export function setup(ctx) {
     S.fx=changed?changes:null;
     reveal(l.id);
     render();
-    if(!await wait(l.kind==='win'?1800:l.text.includes('점술소 「')?1600:changed?1100:motion?360:600,my))return false;
+    const duration=l.kind==='win'?ESTATE_MS.win:l.text.includes('점술소 「')?ESTATE_MS.card:
+      changed?ESTATE_MS.settle:motion&&estate?.phase!=='roll'?400:ESTATE_MS.event;
+    if(!await wait(duration,my))return false;
     S.fx=null;
     return true;
   }
@@ -1862,11 +1882,11 @@ export function setup(ctx) {
           S.typing.n += 1;
           for (const n of root.querySelectorAll(`[data-typing="${l.id}"]`)) n.textContent = full.slice(0, S.typing.n);
           if (S.typing.n >= full.length) { clearInterval(typeT); res(); }
-        }, 32 * pace());
+        }, (r.game==='estate'?48:32) * pace());
       });
       if (my !== token) return false;
       S.typing = null; render();
-      return wait(500 + Math.min(1400, full.length * 18), my);
+      return wait(r.game==='estate'?1300+Math.min(3700,full.length*48):500+Math.min(1400,full.length*18),my);
     }
     reveal(l.id); if (l.kind === 'chat') S.saidAt[l.id] = Date.now(); render();
     return l.kind === 'chat' ? true : wait(mine ? 200 : 600, my);
@@ -2191,7 +2211,7 @@ export function setup(ctx) {
         const node = root.querySelector(`[data-die="${i}"] .tw-face`);
         if (node) node.textContent = String(face.value);
       });
-    }, window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ? 250 : 75);
+    }, window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ? 250 : r.game==='estate'?145:75);
     const active = () => S.dice === fx && S.view === 'room' && S.roomId === r.id;
     const pause = ms => new Promise(resolve => setTimeout(resolve, ms * pace()));
     let result;
@@ -2207,16 +2227,16 @@ export function setup(ctx) {
           fx.faces.forEach((f,i) => { f.motion = indices.includes(i) ? 'rolling' : ''; });
           render();
         }
-        await pause(880);
+        await pause(r.game==='estate'?1800:880);
         for (const i of indices) {
           if (!active()) break;
           const face = fx.faces[i];
           face.motion = 'landed'; face.value = rolls[i][round];
           const node = root.querySelector(`[data-die="${i}"]`);
           if (node) { node.className = 'tw-die landed'; node.querySelector('.tw-face').textContent = String(face.value); }
-          await pause(190);
+          await pause(r.game==='estate'?650:190);
         }
-        if (active()) await pause(480);
+        if (active()) await pause(r.game==='estate'?2000:480);
       }
     } catch (e) { if (active()) S.error = e.message; }
     finally {
@@ -2247,7 +2267,7 @@ export function setup(ctx) {
     const rolling=!!fx?.rolling;
     return el('div',{class:'tw-pair'+(rolling?' rolling':''),role:'img',
       'aria-label':rolling?'주사위 굴리는 중':dice.join(' + ')+' = '+(dice[0]+dice[1]),
-      style:'--tempo:'+pace()+';--elapsed:'+(rolling?Date.now()-fx.started:0)+'ms'},dice.map((value,k)=>{
+      style:'--roll-time:'+ESTATE_MS.roll*pace()+'ms;--elapsed:'+(rolling?Date.now()-fx.started:0)+'ms'},dice.map((value,k)=>{
       // 마주 보는 두 면의 합은 7. 회전이 끝나면 기록된 눈이 정면에 온다.
       const faces=[[0,0],[0,90],[90,0],[-90,0],[0,-90],[0,180]];
       const [x,y]=faces[value-1];
@@ -2273,7 +2293,7 @@ export function setup(ctx) {
     label.textContent=fx.arrived?tiles[pos].name+' 도착':fx.step+' / '+fx.sum+'칸 · '+tiles[pos].name;
     if(!fx.step||fx.arrived||fx.reduced)return;
     const offset=(a,b)=>'translate(calc('+a+' * (100% + 2px)),calc('+b+' * (100% + 2px)))';
-    pawn.animate?.([{transform:offset(px-x,py-y)},{transform:offset((px-x)/2,(py-y)/2)+' translateY(-18%) scale(1.08)'},{transform:'translate(0,0)'}],{duration:180*pace(),easing:'ease-in-out'});
+    pawn.animate?.([{transform:offset(px-x,py-y)},{transform:offset((px-x)/2,(py-y)/2)+' translateY(-18%) scale(1.08)'},{transform:'translate(0,0)'}],{duration:ESTATE_MS.hop*pace(),easing:'ease-in-out'});
   }
   function estateView(r,size){
     const fx=S.fx?.kind==='estate'?S.fx:null;
@@ -2301,10 +2321,16 @@ export function setup(ctx) {
     if(fx){
       body.push(estateDice(fx.dice,fx),
         txt(fx.rolling?'주사위를 굴리는 중…':fx.dice.join(' + ')+' = '+fx.sum+(fx.path.length?'칸':''),'font-size:1.25em;font-weight:900'));
+      // 결과 확인 버튼이 나올 때 주사위가 위로 튀지 않도록 미리 높이를 확보한다.
+      if(fx.path.length&&!fx.walking)body.push(el('div',{style:'display:grid;align-items:center;min-height:max(44px,8cqw)'},[
+        fx.advance?el('button',{class:'tw-decision tw-go',text:fx.sum+'칸 이동 ▶',onclick:()=>fx.advance?.()}):null
+      ]));
       if(fx.walking){
         const q=r.seats.find(a=>a.id===fx.seat);
         track.push(el('div',{class:'tw-jumper',style:'--seat:'+q.color},[estatePic(40+r.seats.indexOf(q),q.name)]));
-        body.push(el('div',{class:'tw-meter'},fx.path.map(()=>el('i'))),el('div',{class:'tw-distance'}));
+        body.push(el('div',{style:'display:grid;align-content:center;min-height:max(44px,8cqw)'},[
+          el('div',{class:'tw-meter'},fx.path.map(()=>el('i'))),el('div',{class:'tw-distance'})
+        ]));
       }
     }else{
     if(s.dice && s.phase==='reroll')body.push(estateDice(s.dice),txt('주사위 합 '+s.sum+' · 이동 전'));
@@ -2745,6 +2771,7 @@ export function setup(ctx) {
           pick('talk', '말 양', [['less', '적게 — 고를 때 짧게, 승리 때'], ['normal', '보통 — 고를 때 + 가끔 반응'], ['more', '많이 — 차례마다 반응'], ['off', '끔 — 모델 안 부름(엔진이 둠)']]),
           pick('autoRun', 'AI 차례', [['step', '한 사람씩 — 「다음」 버튼으로 넘김'], ['toMe', '내 차례까지 이어서']]),
           pick('pace', '연출 속도', [['slow', '느리게'], ['normal', '보통'], ['fast', '빠르게']]),
+          pick('estateDice','땅따먹기 · 주사위 결과 확인',[['auto','자동으로 이동'],['manual','내가 눌러서 이동 (모든 참가자)']]),
           num('minutesPerTurn', '한 차례에 흐르는 이야기 시간(분)', 0, 10),
           num('flowAt', '흐름으로 묶는 기준(정리 안 된 기록 수)', 30, 400),
           num('recent', 'AI가 보는 최근 기록 수', 8, 80),

@@ -22,6 +22,7 @@ export const cleanSettings = (s = {}) => ({
   maxTokens: clampInt(s.maxTokens, 200, 4000, DEFAULTS.maxTokens),
   talk: ['off', 'less', 'normal', 'more'].includes(s.talk) ? s.talk : ({ off: 'off', low: 'less', normal: 'normal' }[s.chatter] || DEFAULTS.talk),
   autoRun: ['toMe', 'step'].includes(s.autoRun) ? s.autoRun : DEFAULTS.autoRun,
+  estateDice: s.estateDice==='manual'?'manual':'auto',
   pace: ['slow', 'normal', 'fast'].includes(s.pace) ? s.pace : DEFAULTS.pace,
   flowAt: clampInt(s.flowAt, 30, 400, DEFAULTS.flowAt),
   recent: clampInt(s.recent, 8, 80, DEFAULTS.recent),

@@ -904,3 +904,17 @@ test('땅따먹기 · 재굴림 보류, 확정, 변경에 따라 굴림과 이�
   }
   assert.equal(f.calls.length,0);
 });
+
+test('땅따먹기 주사위 확인 · 기존 설정 자동, 수동 확인 유지, 잘못된 값 복구',async()=>{
+  const f=fakeHost();
+  start(f.api,{delay:0});
+  const state=async()=> (await f.ask('state',{chatId:'chat1'})).settings;
+  assert.equal((await state()).estateDice,'auto');
+  await f.ask('saveSettings',{settings:{estateDice:'manual'}});
+  await f.ask('saveSettings',{settings:{pace:'slow'}});
+  assert.equal((await state()).estateDice,'manual');
+  await f.ask('saveSettings',{settings:{estateDice:'bad'}});
+  assert.equal((await state()).estateDice,'auto');
+  assert.equal((await state()).pace,'slow');
+  assert.equal(f.calls.length,0);
+});
