@@ -91,6 +91,20 @@ width:100%;height:100%;display:flex;flex-direction:column;background:var(--tw-bg
 @keyframes tw-money{from{opacity:0;transform:translateY(10px) scale(.7)}to{opacity:1;transform:none}}
 @keyframes tw-construct{0%{transform:scale(.3)}55%{transform:scale(1.25)}100%{transform:none}}
 }
+.tw-scene{display:grid;gap:2cqw;justify-items:center;line-height:1.35}
+.tw-scene strong{font-size:1.18em;color:#673918}
+.tw-transfer{display:grid;grid-template-columns:1fr .9fr 1fr;width:100%;align-items:center}
+.tw-party{display:grid;justify-items:center;gap:.7cqw;min-width:0;padding:1cqw .4cqw;border-radius:2.4cqw;background:#ffe5df;color:#862737;overflow-wrap:anywhere}
+.tw-party.plus{background:#d7f7dd;color:#145438}
+.tw-party b{font-size:1.16em}
+.tw-party img{border:3px solid var(--rim);border-radius:50%!important}
+.tw-party small{font-size:.9em;white-space:nowrap}
+.tw-wire{display:grid;gap:.6cqw;justify-items:center;font-size:1.35em;font-weight:900;color:#985006}
+.tw-wire i{display:block;font-style:normal;font-size:1.25em;line-height:1.1}
+@media(prefers-reduced-motion:no-preference){
+.tw-wire i{animation:tw-send var(--send) ease-in-out both}
+@keyframes tw-send{0%{opacity:0;transform:translate(-8cqw,2cqw)}30%{opacity:1}55%{transform:translateY(-1.3cqw)}100%{opacity:0;transform:translate(8cqw,2cqw)}}
+}
 .tw-observe{display:grid;gap:1.7cqw;justify-items:center}
 .tw-observe .tw-offer{border:2px solid #cab592;padding:1.4cqw 2cqw;border-radius:12px;background:#fffaf1;font-weight:700;line-height:1.35}
 .tw-observe .picked{background:#adf3c9;border-color:#247654;box-shadow:0 3px 0 #428561}
@@ -347,10 +361,34 @@ export function setup(ctx) {
       }
       S.fx=null;
     }
+    const cash={};
+    const scenes=l.ev.scenes||[];
+    async function playScenes(stage){
+      for(const scene of scenes){
+        if(scene.stage!==stage)continue;
+        const fx=S.fx={kind:'scene',scene,cash,money:{},lots:scene.lot==null?[]:[scene.lot],
+          mover:stage==='land'?motion?.seat:null,pos:motion?.to};
+        render();
+        if(scene.amount!=null){
+          if(!await wait(1900,my))return false;
+          for(const [q,sign] of [[scene.from,-1],[scene.to,1]]){
+            if(!q)continue;
+            fx.money[q.seat]=sign*scene.amount;
+            cash[q.seat]=q.cash+fx.money[q.seat];
+          }
+          fx.done=true;
+          render();
+          if(!await wait(3200,my))return false;
+        }else if(!await wait(3000,my))return false;
+        S.fx=null;
+      }
+      return true;
+    }
+    if(!await playScenes('start'))return false;
     if(motion && estate){
       const reduced=!!window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
       const path=estatePath(motion.from,motion.to);
-      const fx=S.fx={kind:'estate',seat:motion.seat,from:motion.from,path,step:0,
+      const fx=S.fx={kind:'estate',cash,seat:motion.seat,from:motion.from,path,step:0,
         dice:estate.dice,sum:estate.sum,rolling:motion.roll&&!reduced,reduced,started:Date.now()};
       if(fx.rolling){
         render();
@@ -376,6 +414,8 @@ export function setup(ctx) {
           if(!await wait(ESTATE_MS.read,my))return false;
         }
       }
+      if(!await playScenes('rolled'))return false;
+      S.fx=fx;
       if(path.length){
         fx.walking=true;
         render();
@@ -390,11 +430,13 @@ export function setup(ctx) {
       }
       S.fx=null;
     }
+    if(!motion && !await playScenes('rolled'))return false;
+    if(!await playScenes('land'))return false;
     const changes={kind:'settle',money:{},lots:[]};
     if(estate && before.revision===estate.revision-1){
       for(const p of estate.players){
         const delta=p.cash-sideOf(before,p.seat).cash;
-        if(delta)changes.money[p.seat]=delta;
+        if(delta&&!scenes.length)changes.money[p.seat]=delta;
       }
       for(const t of before.tiles){
         if(!t.base)continue;
@@ -406,7 +448,7 @@ export function setup(ctx) {
     S.fx=changed||estate?.phase==='roll'?changes:null;
     reveal(l.id);
     render();
-    const duration=l.kind==='win'?ESTATE_MS.win:l.text.includes('점술소 「')?ESTATE_MS.card:
+    const duration=l.kind==='win'?ESTATE_MS.win:scenes.length?1400:l.text.includes('점술소 「')?ESTATE_MS.card:
       changed?ESTATE_MS.settle:motion&&estate?.phase!=='roll'?400:ESTATE_MS.event;
     if(!await wait(duration,my))return false;
     S.fx=null;
@@ -868,6 +910,32 @@ export function setup(ctx) {
     pawn.animate?.([{transform:offset(px-x,py-y)},{transform:offset((px-x)/2,(py-y)/2)+' translateY(-18%) scale(1.08)'},{transform:'translate(0,0)'}],{duration:ESTATE_MS.hop*pace(),easing:'ease-in-out'});
   }
   // 뒤에 도착한 선택 기록은 결과 공개 전까지 화면에 반영하지 않는다.
+  function sceneBody(r,fx){
+    const {title,detail,art,amount,due,from,to}=fx.scene;
+    const row=[el('strong',{text:title})];
+    if(amount==null){
+      if(art!=null)row.push(estatePic(art,title,'height:22cqw'));
+      row.push(el('div',{text:detail}));
+    }else{
+      const party=(q,sign)=>{
+        const i=q?r.seats.findIndex(s=>s.id===q.seat):-1;
+        const person=r.seats[i];
+        const balance=q&&fx.done?q.cash+sign*amount:q?.cash;
+        return el('div',{class:'tw-party'+(sign>0?' plus':'')},[
+          person?estatePic(40+i,person.name,'height:10cqw;--rim:'+person.color):el('span',{style:'font-size:7cqw',text:'🏦'}),
+          el('b',{text:person?.name??'은행'}),
+          el('small',{text:q?(fx.done?q.cash+' → ':'')+balance+'만':sign>0?'받는 곳':'주는 곳'}),
+          el('b',{text:fx.done?(sign>0?'+':'−')+amount+'만':sign>0?'받는 쪽':'내는 쪽'})
+        ]);
+      };
+      row.push(el('div',{class:'tw-transfer'},[party(from,-1),
+        el('div',{class:'tw-wire',style:'--send:'+1700*pace()+'ms'},[
+          el('span',{text:amount+'만'}),el('i',{text:fx.done?'✓':'🪙',style:fx.done?'animation:none;color:#157044':''}),el('span',{text:'⟶'})
+        ]),party(to,1)]),
+        el('div',{text:due>amount?'청구 '+due+'만 · 부족 '+(due-amount)+'만':fx.done?'정산 완료':'지급 중…'}));
+    }
+    return el('div',{class:'tw-scene',role:'status'},row);
+  }
   function decisionBody(r,choice){
     const {phase,seat,labels,index,face}=choice;
     const who=seatName(r,seat);
@@ -924,7 +992,9 @@ export function setup(ctx) {
     const name=seatName(r,fx?.seat??decision?.seat??actorId(s));
     const title=S.fx?.kind==='settle' && s.phase==='roll'?'이번 차례 결과':fx?s.round+' / 20라운드 · '+name:s.phase==='over'?outcomeLabel(r):s.phase==='ready'?'땅따먹기':s.round+' / 20라운드 · '+name+(s.phase==='defend'?' 방어 선택':' 차례');
     const body=[txt(title,'font-size:1.15em;font-weight:900')];
-    if(decision){
+    if(S.fx?.kind==='scene'){
+      body.splice(0,1,sceneBody(r,S.fx));
+    }else if(decision){
       body.push(decisionBody(r,decision));
     }else if(fx){
       body.push(estateDice(fx.dice,fx),
@@ -970,7 +1040,11 @@ export function setup(ctx) {
       const plot=s.tiles[s.deal.tile];
       body.push(txt(seatName(r,plot.owner)+' 소유 '+plot.name+' · '+s.deal.amount+'만에 '+seatName(r,p.seat)+' 인수 제안'));
     }
-    if(s.last)body.push(txt((s.phase==='roll'?'직전 기록 · ':'')+s.last.text,'overflow-wrap:anywhere;'+(s.phase==='roll'?'font-size:.86em;color:#785743':'')));
+    const recent=s.phase==='roll'&&visLog(r).findLast(l=>l.ev?.estate);
+    const payments=recent?.ev?.estate?.revision===s.revision?recent.ev.scenes?.filter(x=>x.amount!=null):null;
+    if(payments?.length&&!s.last?.text?.includes('파산')){
+      for(const payment of payments)body.push(receipt(r,payment,false));
+    }else if(s.last)body.push(txt((s.phase==='roll'?'직전 기록 · ':'')+s.last.text,'overflow-wrap:anywhere;'+(s.phase==='roll'?'font-size:.86em;color:#785743':'')));
     if(s.phase==='reroll'){
       const next=s.tiles[(p.pos+s.sum)%32];body.push(txt('예상 도착 · '+tileInfo(next)));
     }
@@ -1000,7 +1074,12 @@ export function setup(ctx) {
     const W = root.clientWidth || window.innerWidth, H = root.clientHeight || window.innerHeight;
     const rows = W - 432 > 0 ? Math.ceil(r.seats.length / Math.max(1, Math.floor((W - 432) / 190))) : 1;
     const size = narrow() ? Math.max(240, Math.min(460, W - 24)) : Math.max(260, Math.min(640, W - 400 - 40, H - 60 - rows * 62 - 200));
-    const vs = viewState(r);
+    let vs = viewState(r);
+    const fx=S.fx;
+    if(fx?.cash){
+      vs={...vs,players:vs.players.map(p=>({...p,cash:fx.cash[p.seat]??p.cash,
+        pos:p.seat===fx.mover?fx.pos:p.pos,omen:p.seat===fx.mover?null:p.omen}))};
+    }
     return el('div', { class: r.game==='estate'?'tw-game tw-village':'tw-game' }, [
       el('div', { class: 'tw-stage' }, [
         el('div', { class: 'tw-players' }, r.seats.map((s) => playerPill(r, s, vs))),
@@ -1050,12 +1129,26 @@ export function setup(ctx) {
       call,
     ]);
   }
-  // 대화창: 대사와 내 말만(메신저). 같은 사람이 이어 말하면 얼굴·이름은 한 번만. 지문은 말풍선 안 작은 글씨.
+  function receipt(r,scene,full){
+    const {from,to,amount,title}=scene;
+    const label=(q,delta)=>q?seatName(r,q.seat)+(full?' '+q.cash+' → '+(q.cash+delta)+'만':''):'은행';
+    return el('div',{class:'tw-sysline',style:'background:#fff4d9;border:1px solid #dcc493;color:#613c20;border-radius:12px;padding:6px 10px;margin:6px auto;line-height:1.5'},[
+      el('b',{text:'🪙 '+title+' '+amount+'만'}),el('div',{},[
+        el('span',{style:'color:#942e38',text:label(from,-amount)}),full?' / ':' → ',
+        el('span',{style:'color:#126144',text:label(to,amount)})
+      ])
+    ]);
+  }
+  // 대화창: 대사와 내 말, 사람 간 지급 내역. 같은 사람이 이어 말하면 얼굴·이름은 한 번만. 지문은 말풍선 안 작은 글씨.
   function talkView(r) {
-    const lines = visLog(r).filter((l) => l.kind === 'say' || l.kind === 'chat' || l.kind === 'win');
+    const lines = visLog(r).filter((l) => l.kind === 'say' || l.kind === 'chat' || l.kind === 'win' || l.ev?.scenes?.some(x=>x.from&&x.to));
     const out = [];
     let prev = '';
     for (const l of lines.slice(-120)) {
+      for(const scene of l.ev?.scenes||[]){
+        if(scene.from&&scene.to){out.push(receipt(r,scene,false));prev='';}
+      }
+      if(l.kind==='game')continue;
       if (l.kind === 'win') { out.push(el('div', { class: 'tw-sysline', text: `🏆 ${l.text || '승리'}` })); prev = ''; continue; }
       const who = r.seats.find((s) => s.id === l.seat);
       const me = !!who?.me;
@@ -1085,7 +1178,7 @@ export function setup(ctx) {
       ...visLog(r).map((l) => {
         const who = r.seats.find((s) => s.id === l.seat);
         if (l.kind === 'say' || l.kind === 'chat') return el('div', { class: l.kind }, [el('b', { text: `${who?.name || ''} ` }), l.act ? el('i', { text: `${l.act} ` }) : null, l.text ? `“${l.text}”` : null]);
-        if (l.kind === 'game' || l.kind === 'win') return el('div', { class: l.kind }, [el('span', { class: 'eng', text: '엔진' }), l.text, l.ev?.sticks ? el('span', { class: 'stk', title: '실제 나온 윷가락 면(■ 배 / □ 등, 첫 가락이 빽도 표시)', text: [...l.ev.sticks].map((x) => (x === '1' ? '■' : '□')).join('') }) : null, l.why ? el('span', { style: 'opacity:.65;font-size:.9em', title: 'AI가 이 수를 고른 까닭', text: ` · 고른 까닭: ${l.why}` }) : null]);
+        if (l.kind === 'game' || l.kind === 'win') return el('div', { class: l.kind }, [el('span', { class: 'eng', text: '엔진' }), l.text, ...(l.ev?.scenes||[]).filter(x=>x.amount!=null).map(x=>receipt(r,x,true)), l.ev?.sticks ? el('span', { class: 'stk', title: '실제 나온 윷가락 면(■ 배 / □ 등, 첫 가락이 빽도 표시)', text: [...l.ev.sticks].map((x) => (x === '1' ? '■' : '□')).join('') }) : null, l.why ? el('span', { style: 'opacity:.65;font-size:.9em', title: 'AI가 이 수를 고른 까닭', text: ` · 고른 까닭: ${l.why}` }) : null]);
         return el('div', { class: l.kind, text: l.text });
       }),
     ]);

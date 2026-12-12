@@ -1,4 +1,4 @@
-import { newEstate, startEstate, estateStep, estateOptions, estateAuto, estateTotal, estateBoardText, ESTATE_RULES } from './estate.js';
+import { TAROT, newEstate, startEstate, estateStep, estateOptions, estateAuto, estateTotal, estateBoardText, ESTATE_RULES } from './estate.js';
 import {
   estateCue, sharedTarotMistake, clampInt, str, rid, cut, SEAT_COLORS, GAMES, MEMORY_MODES, storyNow, relOf, storyCastOf, fmtLabel, fmtHM, fmtSpan,
   optionBrief, ORDER_METHODS, decideOrder, newYut, yutOptions, optionLabel, castCard, isCnModel, cleanPresetPick, usableBlock, presetText, traceText, applyThrow, applyMove, yutAuto, yutBoardText, yutEventText, throwSticks, nodeName, actRepeats, nickOf, yutStanding, freshFlow, sayHabits, toGo,
@@ -584,6 +584,7 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
     const mover=st.players[st.turn],from=mover.pos;
     const roll=(st.phase==='roll' && id!=='skip') || (st.phase==='reroll' && id==='again');
     const chooser=curSeat(room);
+    const drawing=st.phase==='tarot';
     // 공개 가능한 선택지만 연출에 남긴다. 버리는 패 이외의 손패와 카드 앞면은 비공개다.
     let decision=null;
     if(!chooser.me && (st.phase!=='roll'||mover.rest)){
@@ -591,14 +592,18 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
       decision={seat:chooser.id,phase:st.phase,selected:st.phase==='discard'?0:selected,
         labels:st.phase==='discard'?[options[selected].label]:options.map(o=>o.label)};
     }
-    const ev=estateStep(st,id,secureRand,x=>seatName(room,x));
+    const scenes=[];
+    const ev=estateStep(st,id,secureRand,x=>seatName(room,x),scenes);
+    if(chooser.me&&drawing&&st.card!=null&&scenes.length){
+      scenes.unshift({stage:'start',title:'점술소 · '+TAROT[st.card][0],art:24+st.card,detail:TAROT[st.card][2]});
+    }
     const motion=roll||from!==mover.pos?{seat:mover.seat,from,to:mover.pos,roll}:null;
     // 연출에 필요한 공개 정보만 기록한다. 덱과 상대 패는 기록하지 않는다.
     const {revision,turn,round,phase,dice,sum,card,defender,winners,up,down,debt}=st;
     const estate={revision,turn,round,phase,dice,sum,card,price:st.price,deal:st.deal,defender:defender??null,winners,up,down,debt,
       players:st.players.map(p=>({...p,hand:p.seat==='me'?[...p.hand]:[]})),
       plots:Object.fromEntries(st.tiles.filter(t=>t.owner).map(t=>[t.i,[t.owner,t.level]]))};
-    logPush(room,{kind:phase==='over'?'win':'game',text:ev.text,seat:ev.seat,ev:{type:'estate',estate,motion,decision},why});
+    logPush(room,{kind:phase==='over'?'win':'game',text:ev.text,seat:ev.seat,ev:{type:'estate',estate,motion,decision,scenes},why});
     return ev.text;
   }
   function estateReaction(st,text,settings){

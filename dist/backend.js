@@ -1247,15 +1247,25 @@ export function estateAuto(s,rand){
 }
 
 // 선택 하나를 적용하고 다음 입력이 필요한 지점까지 확정한다. 미공개 덱은 서버에만 둔다.
-export function estateStep(s,id,rand,name=x=>x){
+export function estateStep(s,id,rand,name=x=>x,scenes=[]){
   const choice=estateOptions(s).find(o=>o.id===id);
   if(!choice)throw Error('현재 선택할 수 없는 행동이에요.');
   const p=s.players[s.turn], player=seat=>s.players.find(q=>q.seat===seat);
   const actor=s.players[estateActor(s)],events=[],pick=list=>list[Math.floor(rand()*list.length)];
   const say=text=>events.push(text), who=name(p.seat), tile=()=>s.tiles[p.pos];
-  const use=(q,i)=>{q.hand.splice(q.hand.indexOf(i),1);say(name(q.seat)+' '+ITEMS[i]+' 사용');};
+  // 판정 순서대로 공개 장면을 남긴다. 한 번의 이동에서 월급과 통행료를 상계하지 않는다.
+  let stage='start';
+  const show=(title,detail,art,lot)=>scenes.push({stage,title,detail,art,lot});
+  function pay(from,to,amount,title,lot,due=amount){
+    const party=q=>q?{seat:q.seat,cash:q.cash}:null;
+    scenes.push({stage,title,lot,from:party(from),to:party(to),amount,due});
+    if(from)from.cash-=amount;
+    if(to)to.cash+=amount;
+  }
+  const use=(q,i)=>{show(name(q.seat)+' · '+ITEMS[i],['타로 효과를 막았어요','통행료를 내지 않고 지나가요','쉬지 않고 바로 출발해요','주사위를 다시 굴려요'][i],36+i);q.hand.splice(q.hand.indexOf(i),1);say(name(q.seat)+' '+ITEMS[i]+' 사용');};
   const clear=t=>{t.owner=null;t.level=0;};
-  const build=t=>{t.level++;say(who+' '+t.name+'에 '+(t.level===1?'가게':'랜드마크')+' 건설 · 통행료 '+estateRent(s,t)+'만');};
+  const build=t=>{t.level++;
+    show(t.name+' · '+(t.level===1?'가게':'랜드마크')+' 완공',who+' 소유 · 통행료 '+estateRent(s,t)+'만',t.group*3+t.level,t.i);say(who+' '+t.name+'에 '+(t.level===1?'가게':'랜드마크')+' 건설 · 통행료 '+estateRent(s,t)+'만');};
   function end(){
     s.turns++;
     delete s.price;delete s.deal;delete s.defender;
@@ -1271,11 +1281,13 @@ export function estateStep(s,id,rand,name=x=>x){
       next=s.players.findIndex(q=>!q.out);s.round++;
       if(s.market&&s.round%4===0){
         s.up=Math.floor(rand()*8);s.down=(s.up+1+Math.floor(rand()*7))%8;
+        show('📈 시세 변동',s.labels[s.up]+' +20% / '+s.labels[s.down]+' −20%');
         say('시세 · '+s.labels[s.up]+' +20% / '+s.labels[s.down]+' −20%');
       }
       if(s.disaster&&s.round%6===0){
         const g=Math.floor(rand()*8),damaged=s.tiles.filter(t=>t.group===g&&t.level);
         for(const t of damaged)t.level--;
+        show('🌪️ '+s.labels[g]+' 폭풍',damaged.length?'건물 '+damaged.length+'곳 한 단계 하락':'건물 피해 없음');
         say('폭풍 · '+s.labels[g]+' 건물 '+damaged.length+'곳 한 단계 하락');
       }
     }
@@ -1285,10 +1297,10 @@ export function estateStep(s,id,rand,name=x=>x){
     const {amount,to,after}=s.debt;
     if(p.cash<amount&&landAssets(s,p).length){s.phase='sell';say(who+' 현금 부족 · '+(amount-p.cash)+'만 더 필요');return;}
     const paid=Math.min(p.cash,amount);
-    p.cash-=paid;if(to)player(to).cash+=paid;
+    pay(p,to?player(to):null,paid,to?tile().name+' · 통행료':after?'악마 · 예언 비용':'탑 · 수리비',to?tile().i:undefined,amount);
     say(who+' → '+(to?name(to):'은행')+' '+paid+'만 지급');
     delete s.debt;
-    if(paid<amount){p.out=true;say(who+' 파산');return end();}
+    if(paid<amount){p.out=true;show(who+' 파산','남은 현금을 모두 지급했어요');say(who+' 파산');return end();}
     if(after)return move();
     end();
   }
@@ -1298,9 +1310,9 @@ export function estateStep(s,id,rand,name=x=>x){
     delete s.deal;delete s.defender;
     if(blocked){say('타로 효과 방어 성공');return d.card===7?move():end();}
     if(d.card===1||d.card===7)return charge(d.amount,null,d.card===7);
-    if(d.card===3){clear(t);p.cash+=d.amount;say(who+' '+t.name+' 매각 +'+d.amount+'만');}
-    if(d.card===4){p.cash-=d.amount;player(t.owner).cash+=d.amount;say(who+' '+name(t.owner)+'에게서 '+t.name+' 인수 '+d.amount+'만');t.owner=p.seat;}
-    if(d.card===5){t.owner=d.to;say(who+' → '+name(d.to)+' '+t.name+' 증여');}
+    if(d.card===3){clear(t);pay(null,p,d.amount,t.name+' · 타로 매각',t.i);say(who+' '+t.name+' 매각 +'+d.amount+'만');}
+    if(d.card===4){pay(p,player(t.owner),d.amount,t.name+' · 인수 대금',t.i);say(who+' '+name(t.owner)+'에게서 '+t.name+' 인수 '+d.amount+'만');t.owner=p.seat;}
+    if(d.card===5){t.owner=d.to;show(t.name+' · 증여',who+' → '+name(d.to),t.group*3+t.level,t.i);say(who+' → '+name(d.to)+' '+t.name+' 증여');}
     end();
   }
   function defend(d){
@@ -1313,12 +1325,12 @@ export function estateStep(s,id,rand,name=x=>x){
   function tarot(a){
     s.card=a;say(who+' 점술소 「'+TAROT[a][0]+'」 · '+TAROT[a][2]);
     if(a>=6){
-      if(s.round===20){p.cash+=10;say('마지막 예언 대신 10만 획득');}
+      if(s.round===20){pay(null,p,10,'마지막 예언 보상');say('마지막 예언 대신 10만 획득');}
       else p.omen=a;
       return end();
     }
     const mine=landAssets(s,p);
-    if(a===0||a===2){const bonus=a===0?20:4*mine.length;p.cash+=bonus;say(who+' +'+bonus+'만');return end();}
+    if(a===0||a===2){const bonus=a===0?20:4*mine.length;pay(null,p,bonus,TAROT[a][0]+' · 타로 보상');say(who+' +'+bonus+'만');return end();}
     if(a===1)return defend({card:a,amount:16});
     if(a===3&&mine.length){const t=pick(mine);return defend({card:a,tile:t.i,amount:Math.round(estateValue(t)*0.8)});}
     if(a===4){
@@ -1332,47 +1344,50 @@ export function estateStep(s,id,rand,name=x=>x){
     say('적용 가능한 대상 없음');end();
   }
   function move(){
+    stage='land';
     const o=p.omen;p.omen=null;
     const pass=p.pos+s.sum>=32;
     p.pos=(p.pos+s.sum)%32;
     const t=tile();
     say(who+' '+t.name+' 도착');
-    if(pass){p.cash+=20;say('출발 광장 월급 +20만');}
+    if(pass){pay(null,p,20,'출발 광장 · 월급',0);say('출발 광장 월급 +20만');}
     if(o!=null){
       const hit=({6:s.sum%2===0,8:s.sum>=9,9:pass,10:t.base&&!t.owner,11:t.owner===p.seat&&t.level<2})[o];
+      show(TAROT[o][0]+(hit?' · 예언 실현':' · 예언 불발'),'주사위 합 '+s.sum+' · '+TAROT[o][2],24+o);
       say(TAROT[o][0]+(hit?' 예언 실현':' 예언 불발'));
-      if(hit&&o<10){const b=o===6?24:o===8?32:20;p.cash+=b;say(who+' +'+b+'만');}
+      if(hit&&o<10){const b=o===6?24:o===8?32:20;pay(null,p,b,TAROT[o][0]+' · 예언 보상');say(who+' +'+b+'만');}
     }
     if(t.base){
       if(t.owner&&t.owner!==p.seat){
         s.price=estateRent(s,t);say(name(t.owner)+' 소유 · 통행료 '+s.price+'만');
-        if(p.hand.includes(1)){s.phase='pass';return;}
+        if(p.hand.includes(1)){show(t.name+' · 통행료 '+s.price+'만',name(t.owner)+' 소유 · 패스권 사용 가능',37,t.i);s.phase='pass';return;}
         return charge(s.price,t.owner);
       }
       if(t.level===2)return end();
       if(t.owner&&o===11){build(t);return end();}
       s.price=t.owner?t.base/2:Math.round(estatePrice(s,t)/(o===10?2:1));
       if(p.cash>=s.price){s.phase=t.owner?'build':'buy';return;}
-      say('현금 부족으로 통과');
+      show(t.name+' · 현금 부족',s.price+'만 필요 · 보유 '+p.cash+'만',t.group*3+t.level,t.i);say('현금 부족으로 통과');
     }else if(t.name==='점술소'){
       // 새 방문마다 독립적으로 세 장을 뽑는다. 기존 방의 미결 선택은 그대로 처리한다.
       const pool=TAROT.map((_,i)=>i);
       s.deck=Array.from({length:3},()=>pool.splice(Math.floor(rand()*pool.length),1)[0]);
       s.phase='tarot';return;
     }else if(t.name==='선물 상자'){
-      const gift=Math.floor(rand()*4);p.hand.push(gift);say(who+' '+ITEMS[gift]+' 획득');
+      const gift=Math.floor(rand()*4);p.hand.push(gift);show(who+' · '+ITEMS[gift]+' 획득',['타로 효과를 한 번 막아요','통행료를 한 번 면제받아요','낮잠 섬에서 바로 출발해요','주사위를 한 번 다시 굴려요'][gift],36+gift);say(who+' '+ITEMS[gift]+' 획득');
       if(p.hand.length>3){s.phase='discard';return;}
-    }else if(t.i===8){p.rest=true;say('다음 차례 휴식');}
-    else if(t.i===16){p.cash+=12;say('야시장 +12만');}
+    }else if(t.i===8){p.rest=true;show('🏝️ 낮잠 섬',who+' · 다음 차례는 쉬어 가요');say('다음 차례 휴식');}
+    else if(t.i===16){pay(null,p,12,'야시장 · 수입',16);say('야시장 +12만');}
     else if(t.i===24){
       if(landAssets(s,p).some(x=>x.level<2)){s.phase='festival';return;}
-      p.cash+=10;say('건축제 +10만');
+      pay(null,p,10,'건축제 · 보상',24);say('건축제 +10만');
     }
     end();
   }
   function commitRoll(){
+    stage='rolled';
     if(p.omen===7){
-      p.omen=null;say(s.sum%2?'악마 예언 실현':'악마 예언 불발');
+      p.omen=null;show(s.sum%2?'악마 · 예언 실현':'악마 · 예언 불발','주사위 합 '+s.sum+' · '+TAROT[7][2],31);say(s.sum%2?'악마 예언 실현':'악마 예언 불발');
       if(s.sum%2)return defend({card:7,amount:20});
     }
     move();
@@ -1401,7 +1416,7 @@ export function estateStep(s,id,rand,name=x=>x){
     case 'pass':if(id==='use'){use(p,1);end();}else charge(s.price,tile().owner);break;
     case 'buy':case 'build':
       if(id==='yes'){
-        p.cash-=s.price;
+        pay(p,null,s.price,tile().name+(s.phase==='buy'?' · 매입':' · 건설비'),tile().i);
         if(s.phase==='buy'){tile().owner=p.seat;say(who+' '+tile().name+' 매입 '+s.price+'만');}
         else {build(tile());say('건설비 '+s.price+'만');}
       }else say(who+' '+tile().name+' 통과');
@@ -1409,7 +1424,7 @@ export function estateStep(s,id,rand,name=x=>x){
     case 'festival':build(s.tiles[id]);end();break;
     case 'discard':say(who+' '+choice.label);p.hand.splice(Number(id),1);end();break;
     case 'sell':{
-      const t=s.tiles[id];p.cash+=Math.round(estateValue(t)*0.6);clear(t);say(who+' '+choice.label);settle();break;
+      const t=s.tiles[id];pay(null,p,Math.round(estateValue(t)*0.6),t.name+' · 매각',t.i);clear(t);say(who+' '+choice.label);settle();break;
     }
   }
   s.last={type:'estate',seat:actor.seat,text:events.join(' · ')};
@@ -2006,6 +2021,7 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
     const mover=st.players[st.turn],from=mover.pos;
     const roll=(st.phase==='roll' && id!=='skip') || (st.phase==='reroll' && id==='again');
     const chooser=curSeat(room);
+    const drawing=st.phase==='tarot';
     // 공개 가능한 선택지만 연출에 남긴다. 버리는 패 이외의 손패와 카드 앞면은 비공개다.
     let decision=null;
     if(!chooser.me && (st.phase!=='roll'||mover.rest)){
@@ -2013,14 +2029,18 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
       decision={seat:chooser.id,phase:st.phase,selected:st.phase==='discard'?0:selected,
         labels:st.phase==='discard'?[options[selected].label]:options.map(o=>o.label)};
     }
-    const ev=estateStep(st,id,secureRand,x=>seatName(room,x));
+    const scenes=[];
+    const ev=estateStep(st,id,secureRand,x=>seatName(room,x),scenes);
+    if(chooser.me&&drawing&&st.card!=null&&scenes.length){
+      scenes.unshift({stage:'start',title:'점술소 · '+TAROT[st.card][0],art:24+st.card,detail:TAROT[st.card][2]});
+    }
     const motion=roll||from!==mover.pos?{seat:mover.seat,from,to:mover.pos,roll}:null;
     // 연출에 필요한 공개 정보만 기록한다. 덱과 상대 패는 기록하지 않는다.
     const {revision,turn,round,phase,dice,sum,card,defender,winners,up,down,debt}=st;
     const estate={revision,turn,round,phase,dice,sum,card,price:st.price,deal:st.deal,defender:defender??null,winners,up,down,debt,
       players:st.players.map(p=>({...p,hand:p.seat==='me'?[...p.hand]:[]})),
       plots:Object.fromEntries(st.tiles.filter(t=>t.owner).map(t=>[t.i,[t.owner,t.level]]))};
-    logPush(room,{kind:phase==='over'?'win':'game',text:ev.text,seat:ev.seat,ev:{type:'estate',estate,motion,decision},why});
+    logPush(room,{kind:phase==='over'?'win':'game',text:ev.text,seat:ev.seat,ev:{type:'estate',estate,motion,decision,scenes},why});
     return ev.text;
   }
   function estateReaction(st,text,settings){

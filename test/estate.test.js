@@ -70,7 +70,14 @@ test('2~4인 600판 재저장·재개 및 모든 분기 검사',()=>{
    if(i%9===0)s=JSON.parse(JSON.stringify(s));
    const opts=estateOptions(s);assert.ok(opts.length);assert.ok(!s.players[estateActor(s)].out);
    const chosen=game%2?estateAuto(s,rand):opts[Math.floor(rand()*opts.length)];
-   estateStep(s,chosen.id,rand);
+   const scenes=[],balances=Object.fromEntries(s.players.map(p=>[p.seat,p.cash]));
+   estateStep(s,chosen.id,rand,undefined,scenes);
+   for(const scene of scenes)for(const [party,sign] of [[scene.from,-1],[scene.to,1]]){
+     if(!party)continue;
+     assert.equal(balances[party.seat],party.cash);
+     balances[party.seat]+=sign*scene.amount;
+   }
+   for(const p of s.players)assert.equal(p.cash,balances[p.seat]);
    if(s.card!=null)cards.add(s.card);
    for(const p of s.players){assert.ok(Number.isInteger(p.cash)&&p.cash>=0);assert.ok(p.hand.length<=4);}
    assert.ok(s.tiles.every(t=>!t.owner||s.players.some(p=>p.seat===t.owner&&!p.out)));
@@ -102,4 +109,28 @@ test('땅따먹기 · 현재 주사위 차례 재촉과 공유 타로 오해만 
  assert.ok(!estateCue(room,'모카 안 해?'));
  for(const t of ['모카가 2번 털어갔으니까','앞에서 다 뽑으셨으니까','네가 첫 번째 뽑았으니 나는 남은 거 가지고 갈게'])assert.ok(sharedTarotMistake(t));
  for(const t of ['남은 걸로 땅 사자','왼쪽 카드가 끌려','아까도 가운데였지?'])assert.ok(!sharedTarotMistake(t));
+});
+
+test('종탑 1 · 힘 예언 불발 후 통행료 25만, 지급 전 잔액과 당사자 보존',()=>{
+ const s=setup(),scenes=[];
+ Object.assign(s.players[0],{pos:11,omen:8,cash:170});
+ s.players[1].cash=66;
+ Object.assign(s.tiles[17],{owner:'s1',level:1});
+ const dice=[0,.7];
+ estateStep(s,'roll',()=>dice.shift(),undefined,scenes);
+ assert.deepEqual(scenes.map(x=>x.title),['힘 · 예언 불발','종탑 1 · 통행료']);
+ assert.deepEqual(scenes[1],{stage:'land',title:'종탑 1 · 통행료',lot:17,from:{seat:'me',cash:170},to:{seat:'s1',cash:66},amount:25,due:25});
+ assert.deepEqual(s.players.map(p=>p.cash),[145,91]);
+});
+test('월급과 통행료를 따로 표시하고 패스권은 송금을 만들지 않는다',()=>{
+ for(const pass of [false,true]){
+   const s=setup(),scenes=[];
+   s.tiles[1].owner='s1';
+   Object.assign(s.players[0],{pos:31,hand:pass?[1]:[]});
+   estateStep(s,'roll',()=>0,undefined,scenes);
+   if(pass)estateStep(s,'use',()=>0,undefined,scenes);
+   assert.deepEqual(scenes.filter(x=>x.amount!=null).map(x=>x.amount),pass?[20]:[20,6]);
+   if(!pass)assert.equal(scenes[1].from.cash,160);
+   else assert.ok(scenes.some(x=>x.art===37));
+ }
 });
