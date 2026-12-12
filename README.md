@@ -1,4 +1,4 @@
-# 투게더 (together_with) 0.15.0
+# 투게더 (together_with) 0.15.1
 
 ## 땅따먹기 개인전
 

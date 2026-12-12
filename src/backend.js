@@ -578,13 +578,16 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
   };
   function recordEstate(room,id,why=''){
     const st=room.state;
+    const mover=st.players[st.turn],from=mover.pos;
+    const roll=(st.phase==='roll' && id!=='skip') || (st.phase==='reroll' && id==='again');
     const ev=estateStep(st,id,secureRand,x=>seatName(room,x));
+    const motion=roll||from!==mover.pos?{seat:mover.seat,from,to:mover.pos,roll}:null;
     // 연출에 필요한 공개 정보만 기록한다. 덱과 상대 패는 기록하지 않는다.
     const {revision,turn,round,phase,dice,sum,card,defender,winners,up,down,debt}=st;
-    const estate={revision,turn,round,phase,dice,sum,card,defender:defender??null,winners,up,down,debt,
+    const estate={revision,turn,round,phase,dice,sum,card,deal:st.deal,defender:defender??null,winners,up,down,debt,
       players:st.players.map(p=>({...p,hand:p.seat==='me'?[...p.hand]:[]})),
       plots:Object.fromEntries(st.tiles.filter(t=>t.owner).map(t=>[t.i,[t.owner,t.level]]))};
-    logPush(room,{kind:phase==='over'?'win':'game',text:ev.text,seat:ev.seat,ev:{type:'estate',estate},why});
+    logPush(room,{kind:phase==='over'?'win':'game',text:ev.text,seat:ev.seat,ev:{type:'estate',estate,motion},why});
     return ev.text;
   }
   function estateReaction(st,text,settings){

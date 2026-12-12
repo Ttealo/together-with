@@ -1131,6 +1131,13 @@ export function parseLoose(text) {
 export const cleanSay = (s) => cut(String(s || '').replace(/^["“”']+|["“”']+$/g, ''), 160);
 
 // 땅따먹기 개인전. 금액 단위는 만 원. 모든 선택 대기는 JSON으로 저장된다.
+// 출발 광장(0)부터 시계 방향. 보류된 던짐은 이동 경로가 없다.
+export function estatePath(from,to){
+  return Array.from({length:(to-from+32)%32},(_,i)=>(from+i+1)%32);
+}
+export function estateCell(i){
+  return [i<=8?1:i<=16?i-7:i<=24?9:33-i, i<=8?i+1:i<=16?9:i<=24?25-i:1];
+}
 export const DISTRICTS = ['꽃길','물안개','달시장','솔바람','종탑','노을항','별언덕','구름성'];
 export const ITEMS = ['방어권','패스권','탈출권','운명 변경권'];
 export const TAROT = [
@@ -1976,13 +1983,16 @@ ${opts.map(o => `${o.id} = ${optionBrief(st, o, names)}`).join('\n')}`;
   };
   function recordEstate(room,id,why=''){
     const st=room.state;
+    const mover=st.players[st.turn],from=mover.pos;
+    const roll=(st.phase==='roll' && id!=='skip') || (st.phase==='reroll' && id==='again');
     const ev=estateStep(st,id,secureRand,x=>seatName(room,x));
+    const motion=roll||from!==mover.pos?{seat:mover.seat,from,to:mover.pos,roll}:null;
     // 연출에 필요한 공개 정보만 기록한다. 덱과 상대 패는 기록하지 않는다.
     const {revision,turn,round,phase,dice,sum,card,defender,winners,up,down,debt}=st;
-    const estate={revision,turn,round,phase,dice,sum,card,defender:defender??null,winners,up,down,debt,
+    const estate={revision,turn,round,phase,dice,sum,card,deal:st.deal,defender:defender??null,winners,up,down,debt,
       players:st.players.map(p=>({...p,hand:p.seat==='me'?[...p.hand]:[]})),
       plots:Object.fromEntries(st.tiles.filter(t=>t.owner).map(t=>[t.i,[t.owner,t.level]]))};
-    logPush(room,{kind:phase==='over'?'win':'game',text:ev.text,seat:ev.seat,ev:{type:'estate',estate},why});
+    logPush(room,{kind:phase==='over'?'win':'game',text:ev.text,seat:ev.seat,ev:{type:'estate',estate,motion},why});
     return ev.text;
   }
   function estateReaction(st,text,settings){

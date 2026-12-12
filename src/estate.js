@@ -1,4 +1,11 @@
 // 땅따먹기 개인전. 금액 단위는 만 원. 모든 선택 대기는 JSON으로 저장된다.
+// 출발 광장(0)부터 시계 방향. 보류된 던짐은 이동 경로가 없다.
+export function estatePath(from,to){
+  return Array.from({length:(to-from+32)%32},(_,i)=>(from+i+1)%32);
+}
+export function estateCell(i){
+  return [i<=8?1:i<=16?i-7:i<=24?9:33-i, i<=8?i+1:i<=16?9:i<=24?25-i:1];
+}
 export const DISTRICTS = ['꽃길','물안개','달시장','솔바람','종탑','노을항','별언덕','구름성'];
 export const ITEMS = ['방어권','패스권','탈출권','운명 변경권'];
 export const TAROT = [

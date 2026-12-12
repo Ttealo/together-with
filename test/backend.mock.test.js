@@ -882,5 +882,25 @@ test('땅따먹기 · 선택 실패 후 재호출은 같은 땅에서 한 번만
   assert.equal(room.state.tiles[2].owner,'s1');
   assert.equal(room.log.filter(l=>l.text.includes('주사위 1 + 1')).length,1);
   assert.equal(room.log.filter(l=>l.why==='꽃길 선점').length,1);
+  assert.deepEqual(room.log.filter(l=>l.ev?.motion).map(l=>l.ev.motion),[{seat:'s1',from:0,to:2,roll:true}]);
   await assert.rejects(f.ask('retryAI',{roomId,issueId}));
+});
+
+test('땅따먹기 · 재굴림 보류, 확정, 변경에 따라 굴림과 이동을 구별한다',async t=>{
+  const f=fakeHost(), values=[];
+  t.mock.method(globalThis.crypto,'getRandomValues',a=>a.fill(Math.floor((values.shift()??0)*4294967296)));
+  start(f.api,{delay:0});
+  await f.ask('saveSettings',{settings:{talk:'off'}});
+  for(const optId of ['skip','again']){
+    const {room:{id:roomId}}=await f.ask('open',{game:'estate',chatId:'chat1',seats:['tae'],orderMethod:'manual'});
+    values.push(.9,0,0,0,.45,.9);
+    await f.ask('start',{roomId,revision:0,picks:['me','s1']});
+    const first=(await f.ask('estate',{roomId,optId:'roll',revision:1})).room;
+    assert.deepEqual(first.log.at(-1).ev.motion,{seat:'me',from:0,to:0,roll:true});
+    const next=(await f.ask('estate',{roomId,optId,revision:2})).room;
+    assert.deepEqual(next.log.at(-1).ev.motion,{seat:'me',from:0,to:optId==='skip'?2:9,roll:optId==='again'});
+    assert.equal(next.state.phase,'buy');
+    values.length=0;
+  }
+  assert.equal(f.calls.length,0);
 });

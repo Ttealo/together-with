@@ -1131,6 +1131,13 @@ export function parseLoose(text) {
 export const cleanSay = (s) => cut(String(s || '').replace(/^["“”']+|["“”']+$/g, ''), 160);
 
 // 땅따먹기 개인전. 금액 단위는 만 원. 모든 선택 대기는 JSON으로 저장된다.
+// 출발 광장(0)부터 시계 방향. 보류된 던짐은 이동 경로가 없다.
+export function estatePath(from,to){
+  return Array.from({length:(to-from+32)%32},(_,i)=>(from+i+1)%32);
+}
+export function estateCell(i){
+  return [i<=8?1:i<=16?i-7:i<=24?9:33-i, i<=8?i+1:i<=16?9:i<=24?25-i:1];
+}
 export const DISTRICTS = ['꽃길','물안개','달시장','솔바람','종탑','노을항','별언덕','구름성'];
 export const ITEMS = ['방어권','패스권','탈출권','운명 변경권'];
 export const TAROT = [
@@ -1534,6 +1541,38 @@ width:100%;height:100%;display:flex;flex-direction:column;background:var(--tw-bg
   .tw-village .tw-fresh{animation:tw-est-in .38s ease-out}
   @keyframes tw-est-in{from{transform:translateY(-6px) scale(.89);opacity:.55}to{transform:none;opacity:1}}
 }
+.tw-cash-delta{position:absolute;right:-3px;bottom:-14px;z-index:5;pointer-events:none;font-weight:900;color:#fff;background:#187255;padding:2px 10px;border:2px solid ivory;border-radius:20px;box-shadow:0 2px 4px #5420003d}
+.tw-cash-delta.loss{background:#b13b46}
+.tw-grid .tw-lot.changed{outline:3px solid #fc8d22;outline-offset:-3px;background:#ffea9a}
+@media(prefers-reduced-motion:no-preference){
+.tw-cash-delta{animation:tw-money .36s ease-out}
+.tw-grid .changed>img{animation:tw-construct .55s ease-out}
+@keyframes tw-money{from{opacity:0;transform:translateY(10px) scale(.7)}to{opacity:1;transform:none}}
+@keyframes tw-construct{0%{transform:scale(.3)}55%{transform:scale(1.25)}100%{transform:none}}
+}
+.tw-pair{--edge:clamp(34px,9cqw,70px);display:flex;justify-content:center;gap:calc(var(--edge)*.58);padding:calc(var(--edge)*.26) 0}
+.tw-d6{width:var(--edge);height:var(--edge);perspective:500px;border-radius:22%;box-shadow:0 5px 0 #9e673937,0 8px 14px #80552b33}
+.tw-cube{position:relative;width:100%;height:100%;transform-style:preserve-3d;transform:translateZ(calc(var(--edge)*-.5)) rotateX(var(--rx)) rotateY(var(--ry))}
+.tw-pips{position:absolute;inset:0;display:grid;grid-template:repeat(3,1fr)/repeat(3,1fr);place-items:center;background:linear-gradient(140deg,#fff,#fff1d3);padding:9%;border:2px solid #673f26;border-radius:20%;backface-visibility:hidden;box-shadow:inset 0 -3px #edcd9b}
+.tw-pips i{width:76%;aspect-ratio:1;border-radius:50%;background:#473038;box-shadow:inset 0 2px 2px #1d1225aa}
+.tw-pips i:only-child{width:126%;background:#ed5444}
+.tw-jumper{z-index:2;display:grid;place-items:center;min-height:0;min-width:0;pointer-events:none}
+.tw-jumper img{width:88%;height:88%;border:3px solid var(--seat);border-radius:50%!important;object-fit:cover!important;box-shadow:0 3px 5px #5c390a55}
+.tw-grid .tw-lot.trail{background:#ffe184}
+.tw-grid .tw-lot.trail:after{content:'';position:absolute;inset:0;background:#ffcb3855;box-shadow:inset 0 0 0 2px #ffbc40;border-radius:inherit}
+.tw-distance{font-size:1.15em;font-weight:900;color:#8a4022;min-height:1.5em}
+.tw-center .tw-meter{display:flex;gap:4px;justify-content:center;margin:2px}
+.tw-meter i{width:3cqw;height:1.3cqw;background:#edd9b6;border-radius:2cqw}
+.tw-meter i.lit{background:#e88129}
+@media(prefers-reduced-motion:no-preference){
+.tw-pair.rolling .tw-cube{animation:tw-cast calc(740ms * var(--tempo)) cubic-bezier(.15,.55,.38,1) calc(-1 * var(--elapsed)) both}
+.tw-pair.rolling .tw-d6:nth-child(2) .tw-cube{animation-duration:calc(810ms * var(--tempo))}
+@keyframes tw-cast{
+  0%{transform:translateY(-60%) translateX(calc(var(--spin)*-55%)) scale(.6) rotateX(540deg) rotateY(450deg)}
+  45%{transform:translateY(10%) rotateX(280deg) rotateY(calc(270deg * var(--spin)))}
+  70%{transform:translateY(-23%) rotateX(100deg) rotateY(calc(120deg * var(--spin)))}
+  100%{transform:translateZ(calc(var(--edge)*-.5)) rotateX(var(--rx)) rotateY(var(--ry))}
+}}
 .tw-estate{container-type:inline-size;flex:none;max-width:100%;text-align:center;font-size:13px}
 .tw-grid{display:grid;grid-template:repeat(9,1fr)/repeat(9,1fr);width:100%;aspect-ratio:1;gap:2px;background:#633e32;border:3px solid #633e32;border-radius:4cqw;overflow:hidden}
 .tw-grid .tw-lot{position:relative;display:grid;place-items:center;min-width:0;min-height:0;background:#fff7e3;border:0;border-radius:1.6cqw;font-size:5cqw;padding:2px;cursor:pointer;overflow:hidden}
@@ -1702,6 +1741,9 @@ export function setup(ctx) {
     if (!room) { S.room = null; return; }
     if (S.shownRoom !== room.id) { S.shownRoom = room.id; S.shown = new Set(room.log.map((l) => l.id)); S.queue = []; stopPlay(); S.turnSeat = room.state ? actorId(room.state) : ''; }
     for (const l of room.log) if (!S.shown.has(l.id) && !S.queue.includes(l.id) && !S.taken?.has(l.id)) S.queue.push(l.id);
+    if(room.game==='estate' && (!room.state.last || S.firstEstate?.id!==room.id)){
+      S.firstEstate={id:room.id,state:room.state};
+    }
     S.room = room;
     play();
   }
@@ -1725,15 +1767,65 @@ export function setup(ctx) {
     }
     if (my === token) { playing = false; S.curGame = false; S.fx = null; render(); }
   }
+  // 확정된 기록을 재생한다. 주사위 보류와 실제 이동은 별개의 사건일 수 있다.
+  async function playEstate(l,my){
+    const {motion,estate}=l.ev;
+    const r=S.room;
+    const before=viewState(r);
+    if(motion && estate){
+      const reduced=!!window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+      const path=estatePath(motion.from,motion.to);
+      const fx=S.fx={kind:'estate',seat:motion.seat,from:motion.from,path,step:0,
+        dice:estate.dice,sum:estate.sum,rolling:motion.roll&&!reduced,reduced,started:Date.now()};
+      if(fx.rolling){
+        render();
+        if(!await wait(820,my))return false;
+        fx.rolling=false;
+      }
+      if(motion.roll){
+        render();
+        if(!await wait(reduced?300:560,my))return false;
+      }
+      if(path.length){
+        fx.walking=true;
+        render();
+        for(const pos of path){
+          fx.step++;
+          paintEstateStep(root,fx,r.state.tiles);
+          if(!await wait(reduced?65:pos===0?360:195,my))return false;
+        }
+        fx.arrived=true;
+        render();
+        if(!await wait(reduced?260:590,my))return false;
+      }
+      S.fx=null;
+    }
+    const changes={kind:'settle',money:{},lots:[]};
+    if(estate && before.revision===estate.revision-1){
+      for(const p of estate.players){
+        const delta=p.cash-sideOf(before,p.seat).cash;
+        if(delta)changes.money[p.seat]=delta;
+      }
+      for(const t of before.tiles){
+        if(!t.base)continue;
+        const [owner,level]=estate.plots[t.i]??[null,0];
+        if(owner!==t.owner||level!==t.level)changes.lots.push(t.i);
+      }
+    }
+    const changed=changes.lots.length||Object.keys(changes.money).length;
+    S.fx=changed?changes:null;
+    reveal(l.id);
+    render();
+    if(!await wait(l.kind==='win'?1800:l.text.includes('점술소 「')?1600:changed?1100:motion?360:600,my))return false;
+    S.fx=null;
+    return true;
+  }
   async function playOne(l, my) {
     const r = S.room;
     const ev = l.ev || {};
     const mine = r.seats.find((s) => s.id === l.seat)?.me;
     S.curGame = l.kind === 'game' || l.kind === 'win';
-    if(ev.type==='estate'){
-      reveal(l.id);render();
-      return wait(l.kind==='win'?1800:l.text.includes('점술소 「')?1600:500,my);
-    }
+    if(ev.type==='estate')return playEstate(l,my);
     if (l.kind === 'game' && ev.type === 'throw') {
       if (l.seat && l.seat !== S.turnSeat) {
         S.turnSeat = l.seat;
@@ -1790,9 +1882,10 @@ export function setup(ctx) {
     const st = r.state;
     if(st?.kind==='estate'&&gameAhead()){
       const shown=visLog(r).findLast(l=>l.ev?.estate);
+      if(!shown && S.firstEstate?.id===r.id && S.firstEstate.state.revision<st.revision)return S.firstEstate.state;
       if(shown?.ev.estate && shown.ev.estate.revision<st.revision){
         const frame=shown.ev.estate;
-        return {...st,...frame,last:{text:shown.text},tiles:st.tiles.map(t=>t.base?{...t,owner:frame.plots[t.i]?.[0]??null,level:frame.plots[t.i]?.[1]??0}:t)};
+        return {...st,...frame,deal:frame.deal??null,last:{text:shown.text},tiles:st.tiles.map(t=>t.base?{...t,owner:frame.plots[t.i]?.[0]??null,level:frame.plots[t.i]?.[1]??0}:t)};
       }
     }
     if (!st || st.kind==='estate' || st.phase === 'ready' || !revealing()) return st;
@@ -2150,7 +2243,40 @@ export function setup(ctx) {
   }
   const estatePic=(index,alt,style='')=>el('img',{src:ESTATE_ART[index],alt,draggable:false,style:'object-fit:contain;max-width:100%;border-radius:10%;'+style});
   const plotPic=(t,step=t.level)=>estatePic(t.group*3+step,['빈터','가게','랜드마크'][step],'height:100%');
+  function estateDice(dice,fx){
+    const rolling=!!fx?.rolling;
+    return el('div',{class:'tw-pair'+(rolling?' rolling':''),role:'img',
+      'aria-label':rolling?'주사위 굴리는 중':dice.join(' + ')+' = '+(dice[0]+dice[1]),
+      style:'--tempo:'+pace()+';--elapsed:'+(rolling?Date.now()-fx.started:0)+'ms'},dice.map((value,k)=>{
+      // 마주 보는 두 면의 합은 7. 회전이 끝나면 기록된 눈이 정면에 온다.
+      const faces=[[0,0],[0,90],[90,0],[-90,0],[0,-90],[0,180]];
+      const [x,y]=faces[value-1];
+      return el('div',{class:'tw-d6'},[el('div',{class:'tw-cube',style:'--rx:'+(-x)+'deg;--ry:'+(-y)+'deg;--spin:'+(k?-1:1)},faces.map(([a,b],i)=>
+        el('div',{class:'tw-pips',style:'transform:rotateX('+a+'deg) rotateY('+b+'deg) translateZ(calc(var(--edge) / 2))'},
+          [[5],[1,9],[1,5,9],[1,3,7,9],[1,3,5,7,9],[1,3,4,6,7,9]][i].map(n=>
+            el('i',{style:'grid-area:'+Math.ceil(n/3)+'/'+((n-1)%3+1)})))))]);
+    }));
+  }
+  function paintEstateStep(grid,fx,tiles){
+    const pawn=grid.querySelector('.tw-jumper');
+    if(!pawn)return;
+    const pos=fx.path[fx.step-1]??fx.from;
+    const [y,x]=estateCell(pos);
+    const [py,px]=estateCell(fx.path[fx.step-2]??fx.from);
+    pawn.style.gridArea=y+'/'+x;
+    grid.querySelectorAll('.tw-lot').forEach((lot,i)=>{
+      lot.classList.toggle('trail',fx.step>0&&fx.path.slice(0,fx.step).includes(i));
+      lot.classList.toggle('active',i===pos);
+    });
+    grid.querySelectorAll('.tw-meter i').forEach((dot,i)=>dot.classList.toggle('lit',i<fx.step));
+    const label=grid.querySelector('.tw-distance');
+    label.textContent=fx.arrived?tiles[pos].name+' 도착':fx.step+' / '+fx.sum+'칸 · '+tiles[pos].name;
+    if(!fx.step||fx.arrived||fx.reduced)return;
+    const offset=(a,b)=>'translate(calc('+a+' * (100% + 2px)),calc('+b+' * (100% + 2px)))';
+    pawn.animate?.([{transform:offset(px-x,py-y)},{transform:offset((px-x)/2,(py-y)/2)+' translateY(-18%) scale(1.08)'},{transform:'translate(0,0)'}],{duration:180*pace(),easing:'ease-in-out'});
+  }
   function estateView(r,size){
+    const fx=S.fx?.kind==='estate'?S.fx:null;
     const s=r.state, p=s.players[s.turn], here=s.tiles[p.pos], me=s.players.find(q=>q.seat==='me');
     const symbol={'출발 광장':'🏁','낮잠 섬':'🏝️','야시장':'🏮','건축제':'🔨','점술소':'🔮','선물 상자':'🎁'};
     const colors=['#ff99b6','#71bcff','#aa89ff','#78d48a','#efb548','#ff866a','#33c7bc','#9eaaff'];
@@ -2158,21 +2284,31 @@ export function setup(ctx) {
       ...s.players.filter(q=>!q.out&&q.pos===t.i).map(q=>seatName(r,q.seat))].filter(Boolean).join(' · ');
     const focus=el('div',{class:'tw-land-info',text:'칸을 눌러 가격과 소유자를 확인해요.'});
     const track=s.tiles.map(t=>{
-      const i=t.i, row=i<=8?1:i<=16?i-7:i<=24?9:33-i, col=i<=8?i+1:i<=16?9:i<=24?25-i:1;
+      const i=t.i,[row,col]=estateCell(i);
       const owner=r.seats.find(a=>a.id===t.owner);
-      return el('button',{class:'tw-lot'+(p.pos===i?' active':''),title:tileInfo(t),'aria-label':tileInfo(t),
+      return el('button',{class:'tw-lot'+(p.pos===i?' active':'')+(S.fx?.lots?.includes(i)?' changed':''),title:tileInfo(t),'aria-label':tileInfo(t),
         style:'grid-area:'+row+'/'+col+';border-bottom:4px solid '+(colors[t.group]||'#cfad77')+';'+(owner?'box-shadow:inset 0 0 0 3px '+owner.color:''),
         onclick:()=>{focus.textContent=tileInfo(t);}},[
         t.base?plotPic(t):symbol[t.name],
-        el('span',{class:'tw-pawns'},r.seats.map((q,k)=>s.players.some(v=>v.seat===q.id&&!v.out&&v.pos===i)?
+        el('span',{class:'tw-pawns'},r.seats.map((q,k)=>!(fx?.walking&&fx.seat===q.id)&&s.players.some(v=>v.seat===q.id&&!v.out&&v.pos===i)?
           el('span',{title:q.name,style:'background:'+q.color},[estatePic(40+k,q.name)]):null))
       ]);
     });
     const txt=(text,style='')=>el('div',{text,style});
-    const name=seatName(r,actorId(s));
-    const title=s.phase==='over'?outcomeLabel(r):s.phase==='ready'?'땅따먹기':s.round+' / 20라운드 · '+name+(s.phase==='defend'?' 방어 선택':' 차례');
+    const name=seatName(r,fx?.seat??actorId(s));
+    const title=S.fx?.kind==='settle' && s.phase==='roll'?'이번 차례 결과':fx?s.round+' / 20라운드 · '+name:s.phase==='over'?outcomeLabel(r):s.phase==='ready'?'땅따먹기':s.round+' / 20라운드 · '+name+(s.phase==='defend'?' 방어 선택':' 차례');
     const body=[txt(title,'font-size:1.15em;font-weight:900')];
-    if(s.dice)body.push(txt(s.dice.map(x=>'⚀⚁⚂⚃⚄⚅'[x-1]).join(' ')+' = '+s.sum,'font-size:1.55em;line-height:1.15'));
+    if(fx){
+      body.push(estateDice(fx.dice,fx),
+        txt(fx.rolling?'주사위를 굴리는 중…':fx.dice.join(' + ')+' = '+fx.sum+(fx.path.length?'칸':''),'font-size:1.25em;font-weight:900'));
+      if(fx.walking){
+        const q=r.seats.find(a=>a.id===fx.seat);
+        track.push(el('div',{class:'tw-jumper',style:'--seat:'+q.color},[estatePic(40+r.seats.indexOf(q),q.name)]));
+        body.push(el('div',{class:'tw-meter'},fx.path.map(()=>el('i'))),el('div',{class:'tw-distance'}));
+      }
+    }else{
+    if(s.dice && s.phase==='reroll')body.push(estateDice(s.dice),txt('주사위 합 '+s.sum+' · 이동 전'));
+    if(s.phase==='roll' && !p.rest && s.last && r.status==='open' && !S.curGame)body.push(txt('🎲  주사위 대기','font-weight:800;color:#86502c'));
     if(s.phase==='tarot'){
       body.push(txt('🔮 점술소 · '+(r.myTurn?'한 장을 골라주세요':'카드를 고르는 중')));
     }else if(s.card!=null){
@@ -2186,11 +2322,11 @@ export function setup(ctx) {
     }else if(!s.last){
       body.push(txt('🌳 🏡 🌷','font-size:2em'),txt('타로와 함께하는 마을 여행'));
     }
-    if(s.phase==='take'||s.phase==='defend'&&s.deal.card===4){
+    if(s.phase==='take'||s.phase==='defend'&&s.deal?.card===4){
       const plot=s.tiles[s.deal.tile];
       body.push(txt(seatName(r,plot.owner)+' 소유 '+plot.name+' · '+s.deal.amount+'만에 '+seatName(r,p.seat)+' 인수 제안'));
     }
-    if(s.last)body.push(txt(s.last.text,'overflow-wrap:anywhere'));
+    if(s.last)body.push(txt((s.phase==='roll'?'직전 기록 · ':'')+s.last.text,'overflow-wrap:anywhere;'+(s.phase==='roll'?'font-size:.86em;color:#785743':'')));
     if(s.phase==='reroll'){
       const next=s.tiles[(p.pos+s.sum)%32];body.push(txt('예상 도착 · '+tileInfo(next)));
     }
@@ -2202,13 +2338,16 @@ export function setup(ctx) {
         class:s.phase==='tarot'?'tw-fate':'tw-decision',text:s.phase==='tarot'?'':o.label,'aria-label':o.label,
         disabled:S.busy||gameAhead()||S.closing!=null,onclick:()=>act('estate',{roomId:r.id,optId:o.id,revision:s.revision})},s.phase==='tarot'?[estatePic(44,o.label,'display:block;width:100%;height:100%')]:[]))));
     }
+    }
     const hand=el('div',{class:'tw-land-row'},[txt('내 카드'),...me.hand.map(i=>el('span',{class:'tw-item'},[
       estatePic(36+i,ITEMS[i],'height:34px'),ITEMS[i]])),me.hand.length?null:'없음']);
-    return el('div',{class:'tw-estate',style:'width:'+size+'px'},[
-      el('div',{class:'tw-grid'},[...track,el('div',{class:'tw-center'+(s.phase==='tarot'?' night':'')},[el('div',{class:S.curGame?'tw-fresh':''},body)])]),
+    const board=el('div',{class:'tw-estate',style:'width:'+size+'px'},[
+      el('div',{class:'tw-grid'},[...track,el('div',{class:'tw-center'+(s.phase==='tarot'?' night':'')},[el('div',{class:!fx&&S.curGame?'tw-fresh':''},body)])]),
       focus,hand,...s.players.filter(q=>q.omen!=null&&!q.out).map(q=>txt('🔮 '+seatName(r,q.seat)+' · '+TAROT[q.omen][0]+' — '+TAROT[q.omen][2])),
       s.up!=null?txt('시세 · '+s.labels[s.up]+' +20% / '+s.labels[s.down]+' −20%'):null
     ]);
+    if(fx?.walking)paintEstateStep(board,fx,s.tiles);
+    return board;
   }
   const outcomeLabel=r=>r.state.winners.map(id=>seatName(r,id)).join(' · ')+' 승리!';
   function roomView() {
@@ -2221,7 +2360,7 @@ export function setup(ctx) {
     return el('div', { class: r.game==='estate'?'tw-game tw-village':'tw-game' }, [
       el('div', { class: 'tw-stage' }, [
         el('div', { class: 'tw-players' }, r.seats.map((s) => playerPill(r, s, vs))),
-        diceStage(r) ? diceTray(r) : r.game==='estate'?estateView(vs===r.state?r:{...r,state:vs,myTurn:false,options:[]},narrow()?Math.min(520,W-20):Math.max(340,Math.min(740,W-430,H-265))):boardBox(r, size, vs),
+        diceStage(r) && !S.fx ? diceTray(r) : r.game==='estate'?estateView(vs===r.state?r:{...r,state:vs,myTurn:false,options:[]},narrow()?Math.min(520,W-20):Math.max(340,Math.min(740,W-430,H-265))):boardBox(r, size, vs),
         r.game==='estate'||diceStage(r) || (r.status === 'open' && r.state?.orderRolls && !r.state.last) ? null : eventLine(r, vs),
         r.stake ? el('div', { class: 'm', style: 'max-width:100%;overflow-wrap:anywhere;text-align:center', text: stakeText(revealing() && r.status === 'open' ? { stake: r.stake } : r, r.status === 'closed') }) : null,
         actions(r),
@@ -2245,6 +2384,7 @@ export function setup(ctx) {
   }
   function playerPill(r, s, st) {
     const pl = sideOf(st, s.id);
+    const delta=S.fx?.money?.[s.id];
     const turn = st && r.status === 'open' && st.phase !== 'over' && actorId(st) === s.id;
     const nextL = S.queue.length ? r.log.find((l) => l.id === S.queue[0]) : null;
     const thinking = !revealing() && (r.thinking === s.id || (r.thinking === 'table' && !s.me));
@@ -2256,6 +2396,7 @@ export function setup(ctx) {
       if (say?.text && age < 9000) call = el('div', { class: 'tw-callout', style: `animation-delay:-${Math.max(0, age)}ms` }, [el('div', { class: 'tx', 'data-typing': say.id, text: sayText(say) })]);
     }
     return el('div', { class: `tw-pl ${turn ? 'turn' : ''}`, style: `--c:${s.color}` }, [
+      delta?el('span',{class:'tw-cash-delta'+(delta<0?' loss':''),text:(delta>0?'+':'')+delta+'만'}):null,
       st?.kind==='estate'?estatePic(40+r.seats.indexOf(s),s.name,'width:36px;height:36px;border-radius:50%'):avatar(s, 40),
       el('div', { class: 'info' }, [
         el('div', { class: 'nm' }, [pl?.members ? `${pl.members.length > 1 ? pl.seat.slice(-1) + '팀' : '개인'} · ${s.name}` : s.name, s.me ? el('span', { class: 'me', text: '나' }) : null, turn ? el('span', { class: 'tag', text: '차례' }) : null]),

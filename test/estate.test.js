@@ -1,7 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { newEstate,startEstate,estateOptions,estateAuto,estateStep,estateTotal,estateRent,estateActor,estateBoardText } from '../src/estate.js';
+import { estatePath,estateCell,newEstate,startEstate,estateOptions,estateAuto,estateStep,estateTotal,estateRent,estateActor,estateBoardText } from '../src/estate.js';
 import { actorId,sceneFits,buildTableMessages } from '../src/core.js';
+test('32칸 이동 · 모든 출발점과 주사위 합에서 모서리와 출발 칸을 한 칸씩 통과',()=>{
+  assert.deepEqual(estatePath(29,3),[30,31,0,1,2,3]);
+  assert.deepEqual(estatePath(4,4),[]);
+  assert.deepEqual(estatePath(0,9),[1,2,3,4,5,6,7,8,9]);
+  for(let start=0;start<32;start++)for(let sum=2;sum<=12;sum++){
+    const path=estatePath(start,(start+sum)%32);
+    assert.equal(path.length,sum);
+    let [y,x]=estateCell(start);
+    for(const pos of path){
+      const [yy,xx]=estateCell(pos);
+      assert.equal(Math.abs(y-yy)+Math.abs(x-xx),1);
+      [y,x]=[yy,xx];
+    }
+  }
+});
 const setup=(n=2)=>{
  const s=newEstate(['me','s1','s2','s3'].slice(0,n).map(id=>({id})),{market:true,disaster:true});
  startEstate(s,()=>0);
