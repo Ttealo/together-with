@@ -542,3 +542,38 @@ test('선공전은 동점 진영만 재투척하고 원래 팀을 유지한다',
   assert.deepEqual(order.map(x => x.rolls), [['걸'],['개','모'],['개','빽도']]);
   assert.equal(bits.length, 0);
 });
+
+test('열린 방 삭제: 대화 응답이 늦어도 복원되지 않고 다른 방과 본편은 유지', async () => {
+  const f = fakeHost();
+  start(f.api, { delay: 0 });
+  const open = async () => (await f.ask('open', { chatId: 'chat1', seats: ['tae'] })).room.id;
+  const roomId = await open(), keep = await open();
+  const before = structuredClone(f.messages);
+  let release, signal;
+  const waiting = new Promise(resolve => { signal = resolve; });
+  f.api.generate.raw = f.api.generate.quiet = async () => {
+    signal();
+    return new Promise(resolve => { release = resolve; });
+  };
+  const chat = f.ask('chat', { roomId, text: '태오야 안녕' }).catch(e => e);
+  await waiting;
+  await f.ask('deleteRoom', { roomId, expectedStatus: 'open' });
+  release({ content: '{"beats":[{"who":"태오","say":"안녕"}]}' });
+  await chat;
+  await assert.rejects(f.ask('room', { roomId }), /찾지/);
+  assert.equal(f.files.has('u1|rooms/' + roomId + '.json'), false);
+  assert.deepEqual((await f.ask('state', {chatId:'chat1'})).rooms.map(r => r.id), [keep]);
+  await f.ask('start', {roomId:keep});
+  await f.ask('deleteRoom', {roomId:keep, expectedStatus:'open'});
+  assert.equal((await f.ask('state', {chatId:'chat1'})).rooms.length, 0);
+  assert.deepEqual(f.messages, before);
+});
+
+test('열린 방 목록이 낡아도 마무리된 방은 삭제하지 않는다', async () => {
+  const f = fakeHost();
+  start(f.api, {delay:0});
+  const {room} = await f.ask('open', {chatId:'chat1', seats:['tae']});
+  await f.ask('close', {roomId:room.id});
+  await assert.rejects(f.ask('deleteRoom', {roomId:room.id, expectedStatus:'open'}), /상태/);
+  assert.equal((await f.ask('room', {roomId:room.id})).room.status, 'closed');
+});

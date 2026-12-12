@@ -363,6 +363,20 @@ export function setup(ctx) {
   }
 
   // ── 방 목록 ──
+  async function removeOpenRoom(r) {
+    if (S.deleting) return;
+    const label = [r.title, r.seatNames.join('·'), r.originChatName, r.status_line].filter(Boolean).join(' — ');
+    if (!(await confirmBox(`「${label}」 방을 삭제할까요?\n방 안의 대화와 게임 기록은 복구할 수 없어요. 본편에는 기억이나 종료 메시지가 남지 않아요.`))) return;
+    S.deleting = r.id;
+    S.error = '';
+    render();
+    try {
+      await ask('deleteRoom', { roomId: r.id, expectedStatus: 'open' }, 180000);
+      S.st.rooms = S.st.rooms.filter(x => x.id !== r.id);
+      await refresh();
+    } catch (e) { fail(e); }
+    finally { S.deleting = ''; render(); }
+  }
   function lobbyView() {
     const st = S.st;
     if (!st) return el('div', { text: '불러오는 중…' });
@@ -380,7 +394,10 @@ export function setup(ctx) {
       ...open.map((r) => el('div', { class: 'tw-card' }, [
         el('div', { class: 't', text: `${r.title} — ${r.seatNames.join('·')}` }),
         el('div', { class: 'm', text: [r.status_line, S.all ? r.originChatName : ''].filter(Boolean).join(' · ') }),
-        el('div', { class: 'tw-row', style: 'margin-top:6px' }, [el('button', { class: 'tw-btn pri', text: '들어가기', onclick: () => enter(r.id) })]),
+        el('div', { class: 'tw-row', style: 'margin-top:6px' }, [
+          el('button', { class: 'tw-btn pri', text: '들어가기', disabled: S.deleting === r.id, onclick: () => enter(r.id) }),
+          el('button', { class: 'tw-btn', text: S.deleting === r.id ? '삭제 중…' : '방 삭제', disabled: !!S.deleting, onclick: () => removeOpenRoom(r) }),
+        ]),
       ])),
       el('div', { class: 'tw-h', text: `지난 방 ${closed.length} — 본편에 넣을 기억: 요약 / 한 줄 / 끄기` }),
       ...closed.map((r) => memoryCard(r)),

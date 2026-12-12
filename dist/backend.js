@@ -1085,11 +1085,14 @@ export function start(api, opts = {}) {
   const loadRoom = async (id, user) => { if (!ID_RE.test(String(id || ''))) return null; const r = await readJson(roomPath(id), user, null); return r ? cleanRoom(r) : null; };
   const saveRoom = async (room, user) => {
     await writeJson(roomPath(room.id), room, user);
-    const idx = await loadIndex(user);
-    const e = indexEntry(room);
-    const i = idx.findIndex((x) => x.id === room.id);
-    if (i >= 0) idx[i] = e; else idx.unshift(e);
-    await writeJson(INDEX, idx.slice(0, 300), user);
+    // 다른 방의 동시 저장이 삭제한 항목을 목록에 되살리지 않게 한다.
+    await serial(`index:${user}`, async () => {
+      const idx = await loadIndex(user);
+      const e = indexEntry(room);
+      const i = idx.findIndex((x) => x.id === room.id);
+      if (i >= 0) idx[i] = e; else idx.unshift(e);
+      await writeJson(INDEX, idx.slice(0, 300), user);
+    });
   };
   const push = (user, roomId) => { try { api.sendToFrontend({ type: 'changed', roomId }, user); } catch {} };
 
@@ -1683,12 +1686,18 @@ ${named.length ? `${named.map((s) => s.name).join(', ')}은(는) 불렸으니 �
       if (room.traceMsgId && room.originChatId) { try { await api.chat.updateMessage(room.originChatId, room.traceMsgId, { content: traceText(room, winnerOf(room)) }); } catch {} } // 흔적의 「기록」 줄도 맞춤(지워졌으면 그냥 둠)
       return { room: publicRoom(room, user) };
     },
-    async deleteRoom({ roomId }, user) {
+    async deleteRoom({ roomId, expectedStatus }, user) {
       return serial(`room:${user}:${roomId}`, async () => {
         if (!ID_RE.test(String(roomId || ''))) throw new Error('방이 잘못되었어요.');
-        if (await api.userStorage.exists(roomPath(roomId), user)) await api.userStorage.delete(roomPath(roomId), user);
-        const idx = (await loadIndex(user)).filter((x) => x.id !== roomId);
-        await writeJson(INDEX, idx, user);
+        if (expectedStatus && (await loadRoom(roomId, user))?.status !== expectedStatus)
+          throw new Error('방 상태가 바뀌었어요. 방 목록을 다시 확인해 주세요.');
+        await serial(`index:${user}`, async () => {
+          const idx = (await loadIndex(user)).filter(x => x.id !== roomId);
+          if (await api.userStorage.exists(roomPath(roomId), user)) await api.userStorage.delete(roomPath(roomId), user);
+          await writeJson(INDEX, idx, user);
+        });
+        pendingReact.delete(`${user}:${roomId}`);
+        nickSynced.delete(`${user}:${roomId}`);
         return { deleted: roomId };
       });
     },
