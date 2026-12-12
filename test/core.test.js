@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  moveTo, forward, toGo, throwSticks, newYut, yutOptions, applyThrow, applyMove, yutAuto, yutObvious, YUT,
+  standingFits, formSides, actorId, sideMembers, yutRules, seatName, shuffleSeats, moveTo, forward, toGo, throwSticks, newYut, yutOptions, applyThrow, applyMove, yutAuto, yutObvious, YUT,
   trackersFromText, trackersToText, visibleTrackers, buildInjection, parseLoose, storyNow, relOf, storyCastOf, mkMin, parseBeats, logLine, buildTableMessages,
 } from '../src/core.js';
 
@@ -151,4 +151,167 @@ test('테이블 장면 읽기: 이름 맞추기, 사용자 자리 버림, 기록
   const m = buildTableMessages({ room, cast: [{ seat: room.seats[1], card: 'GM' }, { seat: room.seats[2], card: '대학원생' }], me: '연희', task: '연희가 말했다' });
   assert.ok(m[0].content.includes('Only these people may appear in beats: 콜백, 모카') && m[0].content.includes("Never write 연희's words"));
   assert.ok(m[1].content.includes('## 콜백\nGM') && m[1].content.includes('[지금]\n연희가 말했다'));
+});
+
+test('4인 선공 순열 24가지가 같은 비중으로 한 번씩 나온다', () => {
+  const seats = ['me', 'a', 'b', 'c'];
+  const order = new Set();
+  for (let i = 0; i < 4; ++i) for (let j = 0; j < 3; ++j) for (let k = 0; k < 2; ++k) {
+    const values = [(i + .5) / 4, (j + .5) / 3, (k + .5) / 2];
+    order.add(shuffleSeats(seats, () => values.shift()).join(','));
+  }
+  assert.equal(order.size, 24);
+  assert.deepEqual(seats, ['me', 'a', 'b', 'c']);
+});
+
+test('2~4인 × 말 1~4개: 도중 재개, 입력과 실제 이동 기록, 승리 후 입력 차단', () => {
+  let seed = 73;
+  const rand = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  for (const n of [2, 3, 4]) for (const pieces of [1, 2, 3, 4]) {
+    const names = ['a', 'b', 'c', 'd'].slice(0, n);
+    let st = newYut(names.map(id => ({ id })), pieces);
+    for (let i = 0; st.phase !== 'over'; ++i) {
+      assert.ok(i < 5000);
+      const before = structuredClone(st);
+      if (st.phase === 'throw') {
+        applyThrow(st, throwSticks(rand));
+      } else {
+        const opts = yutOptions(st);
+        assert.ok(opts.length);
+        assert.deepEqual(st, before);
+        assert.deepEqual(applyThrow(st, R['모']), []);
+        assert.equal(applyMove(st, '99:home'), null);
+        assert.deepEqual(st, before);
+        const choice = Math.floor(rand() * opts.length);
+        const [move] = applyMove(st, opts[choice].id);
+        assert.equal(move.seat, before.players[before.turn].seat);
+        assert.equal(move.from, opts[choice].from);
+        assert.equal(move.to, opts[choice].to);
+        assert.ok(st.players[before.turn].pos.includes(move.to === 'END' ? 'done' : move.to));
+      }
+      assert.equal(st.revision, before.revision + 1);
+      st = JSON.parse(JSON.stringify(st));
+    }
+    assert.ok(st.players[st.winner].pos.every(x => x === 'done'));
+    const final = structuredClone(st);
+    assert.deepEqual(applyThrow(st, R['도']), []);
+    assert.equal(applyMove(st, '0:home'), null);
+    assert.deepEqual(st, final);
+  }
+});
+
+test('윷과 개를 모아 잡은 뒤 추가 던짐, 남겨 둔 수로 업은 두 말 동시 완주', () => {
+  const st = newYut([{ id: 'a' }, { id: 'b' }], 2);
+  st.players[0].pos = ['o14', 'o14'];
+  st.players[1].pos = ['o16', 'o16'];
+  applyThrow(st, R['윷']); applyThrow(st, R['개']);
+  const cap = applyMove(st, '1:o14');
+  assert.equal(cap.find(e => e.type === 'capture').count, 2);
+  assert.equal(st.turn, 0);
+  assert.equal(st.phase, 'throw');
+  applyThrow(st, R['도']);
+  const win = applyMove(st, '0:o16');
+  assert.ok(win[0].saved);
+  assert.equal(st.winner, 0);
+  assert.deepEqual(st.results, []);
+});
+
+test('캐시: 선택·반응·잡담이 같은 지침과 카드까지 공유하고 최신 값은 뒤에서 바뀐다', () => {
+  const seats = [{ id: 'me', name: '나', me: true }, { id: 'a', name: '솔' }, { id: 'b', name: '달' }];
+  const room = { game: 'yut', seats, log: [], flow: [], story: { place: '마루' } };
+  const make = (requestType, maxBeats, n, extra = '공통 문체') => buildTableMessages({
+    room: { ...room, flow: ['흐름' + n], log: [{ kind: 'game', text: '기록' + n }] },
+    cast: [{ seat: seats[1], card: '첫 카드', past: ['기억' + n], trackers: [{ name: '손패', value: '패' + n }] },
+           { seat: seats[2], card: '둘째 카드' }],
+    me: '나', meNote: '사용자 소개', rel: '관계' + n, rules: '방 규칙', extra, korean: true,
+    trackers: [{ name: '점수', value: n }], board: '현재 판' + n, task: '할 일' + n, requestType, maxBeats,
+  });
+  const first = make('choice', 1, 1);
+  const prefix = msg => msg[1].content.split('[지난 놀이 기억')[0];
+  for (const [kind, n] of [['choice', 1], ['reaction', 4], ['chat', 2]]) {
+    const m = make(kind, n, n);
+    assert.deepEqual(m[0], first[0]);
+    assert.equal(prefix(m), prefix(first));
+    const u = m[1].content;
+    assert.equal(u.split('[지도 —').length, 2);
+    let pos = -1;
+    for (const part of ['방 규칙', '[지도 —', '첫 카드', '둘째 카드', '사용자 소개', '마루',
+      '솔: 기억' + n, '관계' + n, '흐름' + n, '솔 혼자 아는 것: 손패: 패' + n,
+      '점수: ' + n, '기록' + n, '현재 판' + n, 'request_type=' + kind, 'max_beats=' + n, '할 일' + n]) {
+      assert.ok(u.indexOf(part) > pos, part);
+      pos = u.indexOf(part);
+    }
+    assert.doesNotMatch(m[0].content, /max_beats=|request_type=|결과 반응|손패: 패/);
+  }
+  assert.notEqual(first[0].content, make('choice', 1, 1, '새 문체')[0].content);
+});
+
+const bench = ['나', '솔', '달', '별'].map((name,i) => ({ name, id: 's'+i }));
+function sideGame(groups, pieces = 2) {
+  const mode = groups.includes('solo') ? 'mixed' : 'team';
+  return newYut(formSides(bench.slice(0, groups.length), mode, groups), pieces, mode);
+}
+test('개인전과 혼합전 · 진영이 교대하고 팀원은 한 바퀴마다 교대한다', () => {
+  for (const [groups, order] of [
+    [['A','B','A','B'], '01230123'],
+    [['A','A','solo'], '02120212'],
+    [['A','A','solo','solo'], '023123023123'],
+    [['A','A','A','solo'], '031323031323'],
+  ]) {
+    let st = sideGame(groups);
+    for (const digit of order) {
+      assert.equal(actorId(st), 's'+digit);
+      const [ev] = applyThrow(st, R['빽도']);
+      assert.equal(ev.seat, 's'+digit);
+      st = JSON.parse(JSON.stringify(st));
+    }
+    const room = { seats: bench, state: st };
+    assert.doesNotMatch(yutRules(room).join(' '), /팀 없이/);
+    assert.match(seatName(room, st.players[0].seat), /A팀/);
+  }
+});
+test('팀의 공용 말을 업고 상대를 잡아 추가 던진 뒤 조작자만 교대', () => {
+  const st = sideGame(['A','A','solo']);
+  st.players[0].pos = ['o1','o3']; st.players[1].pos = ['o5','o5'];
+  applyThrow(st, R['개']);
+  assert.ok(applyMove(st, '0:o1')[0].stack);
+  applyThrow(st, R['빽도']); applyMove(st, '0:o5');
+  assert.equal(actorId(st), 's1');
+  applyThrow(st, R['도']);
+  const evs = applyMove(st, '0:o3');
+  assert.equal(evs[1].victim,'s2');
+  assert.equal(evs[1].count,2);
+  assert.equal(actorId(st),'s1');
+  assert.deepEqual(st.players[1].pos,['home','home']);
+  applyThrow(st,R['도']); applyMove(st,'0:o4');
+  assert.equal(actorId(st),'s2');
+});
+test('잘못된 편성은 시작 전에 거부', () => {
+  for (const bad of [['A','A','A','B'],['A','A','A'],['A','solo'],['A','solo','solo'],['A','A','X']])
+    assert.throws(() => sideGame(bad));
+  assert.throws(() => formSides(bench,'mixed',['A','A','solo']));
+});
+test('팀전·혼합전 1~4개 완주와 공동 승리', () => {
+  for (const groups of [['A','A','B','B'],['A','A','solo'],['A','solo','A','solo'],['solo','A','A','A']]) {
+    for (let pieces=1; pieces<=4; pieces++) {
+      const st = sideGame(groups,pieces);
+      let win;
+      for (let i=0; !win && i<5000; ++i) {
+        const who = actorId(st);
+        const events = st.phase === 'throw' ? applyThrow(st,throwSticks()) : applyMove(st,yutAuto(st).id);
+        assert.equal(events[0].seat,who);
+        win = events.find(e => e.type === 'win');
+      }
+      assert.ok(win);
+      assert.equal(st.players[st.winner].seat,win.side);
+      assert.ok(sideMembers(st.players[st.winner]).includes(win.seat));
+    }
+  }
+});
+
+test('팀원 이름으로 발언해도 진영 순위를 적용한다', () => {
+  const ranks = [{ name: '달', total: 2 }, { name: 'A팀(나·솔)', aliases: ['나','솔'], total: 7 }];
+  assert.equal(standingFits({say:'우리 팀이 지금 1등!'},'솔',ranks),false);
+  assert.equal(standingFits({say:'솔이 1등!'},'달',ranks),false);
+  assert.equal(standingFits({say:'내가 지금 1등!'},'달',ranks),true);
 });

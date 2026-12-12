@@ -5,7 +5,7 @@
 <body style="margin:0;height:100vh;background:#3a3f4b;font-family:system-ui">
 <script type="module">
 const files = new Map(); window.__files = files; // 미리보기에서 판을 직접 맞출 때
-const chats = { chat1: { id: 'chat1', character_id: 'tae', name: '태오의 밤', metadata: { story_group: { on: true, cast: [{ id: 'ha', name: '하윤' }] } } } };
+const chats = { chat1: { id: 'chat1', character_id: 'tae', name: '태오의 밤', metadata: { story_group: { on: true, cast: [{ id: 'ha', name: '하윤' }, { id: 'jin', name: '세진' }] } } } };
 const messages = { chat1: [{ id: 'a1', role: 'assistant', content: '<state_update>\n시간: 2026-03-14 21:00\n장소: 태오의 자취방\n관계: 태오 → 신우: 오랜 친구\n</state_update>' }] };
 const lines = ['간다!', '아 모 나와라 제발', '흠, 이쪽이 낫겠지', '잡았다 ㅋㅋ', '봐준다 이번만'];
 let toFront = null, backMsg = null, n = 0;
@@ -29,7 +29,7 @@ const api = {
   },
   chats: { get: async (id) => chats[id] || null },
   chat: { getMessages: async (id) => structuredClone(messages[id] || []) },
-  characters: { get: async (id) => ({ tae: { id: 'tae', name: '태오', description: 'GM' }, ha: { id: 'ha', name: '하윤' } })[id] || null },
+  characters: { get: async (id) => ({ tae: { id: 'tae', name: '태오', description: 'GM' }, ha: { id: 'ha', name: '하윤' }, jin: { id: 'jin', name: '세진' } })[id] || null },
   personas: { get: async () => null, getActive: async () => ({ id: 'p1', name: '신우' }) },
   connections: { list: async () => [{ id: 'c1', name: '[SNS·휴대폰·구독] DeepSeek V4.1 Flash' }] },
   presets: {

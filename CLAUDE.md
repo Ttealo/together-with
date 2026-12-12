@@ -1,1 +1,2 @@
 @AGENTS.md
+@PROMPT_CACHE_GUIDE.md

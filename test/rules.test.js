@@ -153,6 +153,7 @@ test('내가 잡으면 잡힌 사람이 반응한다(옮기기 응답은 기다�
   const r = await idle(f.ask, room.id);
   const sc = f.calls.slice(before).find((q) => q.messages[1].content.includes('잡힌 사람: 하윤'));
   assert.ok(sc, '잡기 반응 장면');
+  assert.match(sc.messages[1].content, /request_type=reaction/);
   assert.ok(sc.messages[1].content.includes('[지도 — 칸 이름과 길'));
   assert.ok(r.log.some((l) => l.kind === 'say' && l.text === '아 내 말!'));
 });

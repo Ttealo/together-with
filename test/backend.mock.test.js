@@ -1,7 +1,8 @@
 // 가짜 호스트로 백엔드 흐름 확인(실제 Lumiverse·모델 호출 없음). 실행: node --test test/backend.mock.test.js
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { start } from '../src/backend.js';
+import { actorId, sideMembers, newYut, yutBoardText, yutAuto } from '../src/core.js';
+import { start, cleanRoom } from '../src/backend.js';
 
 function fakeHost() {
   const files = new Map();
@@ -79,7 +80,13 @@ const waitIdle = async (ask, roomId, counter = {}) => {
   throw new Error('AI 차례가 끝나지 않음');
 };
 
-test('방 열기 → 한 판 끝까지 → 마무리 → 본편 주입 → 기억 끄기', async () => {
+test('방 열기 → 한 판 끝까지 → 마무리 → 본편 주입 → 기억 끄기', async t => {
+  // 이 시나리오는 연속 AI 차례와 복수 선택이 모두 필요하다. 실제 무작위 판은 별도 시험한다.
+  let seed = 73;
+  t.mock.method(globalThis.crypto, 'getRandomValues', values => {
+    for (let i = 0; i < values.length; ++i) values[i] = seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return values;
+  });
   const f = fakeHost();
   start(f.api, { delay: 0 });
   assert.equal(f.h.prio, 85);
@@ -87,6 +94,7 @@ test('방 열기 → 한 판 끝까지 → 마무리 → 본편 주입 → 기�
   assert.deepEqual(st.candidates.map((c) => c.name), ['태오', '하윤']);
   assert.equal(st.personaName, '신우');
   await assert.rejects(f.ask('open', { chatId: 'chat1', game: 'trpg', seats: ['tae'] }));
+  await assert.rejects(f.ask('open', { chatId: 'chat1', seats: ['tae', 'tae'] }), /같은 인물/);
   const { room } = await f.ask('open', { chatId: 'chat1', game: 'yut', seats: ['tae', 'ha'], pieces: 2 });
   assert.equal(room.seats.length, 3);
   assert.equal(room.story.place, '태오의 자취방');
@@ -123,7 +131,9 @@ test('방 열기 → 한 판 끝까지 → 마무리 → 본편 주입 → 기�
   // 마무리
   const cl = await f.ask('close', { roomId: room.id, minutes: 40 });
   assert.equal(cl.room.status, 'closed');
-  assert.equal(cl.room.memory.result, '태오 승');
+  assert.equal(cl.room.memory.result, cl.room.result);
+  const winner = r.seats.find(s => s.id === r.state.players[r.state.winner].seat);
+  assert.ok(cl.room.memory.result.startsWith(winner.name + ' 승리'));
   // 본편 채팅에 흔적(AI에게서 숨김): 게임·승자·함께·기억 주입·시간
   const trace = f.messages.chat1.at(-1);
   assert.equal(trace.role, 'system');
@@ -140,7 +150,7 @@ test('방 열기 → 한 판 끝까지 → 마무리 → 본편 주입 → 기�
   await f.ask('setMemory', { roomId: room.id, mode: 'line' });
   assert.match(f.messages.chat1.at(-1).content, /기록: 한 줄로 주입 완료/, '기억 방식을 바꾸면 흔적도 맞춤');
   out = await f.h.intercept([{ role: 'user', content: 'hi' }], { chatId: 'chat1', userId: 'u1' });
-  assert.ok(out.at(-1).content.includes(') 태오·하윤과 윷놀이 — 접전') && !out.at(-1).content.includes('결과:'));
+  assert.ok(out.at(-1).content.includes(winner.name + ' 승리') && !out.at(-1).content.includes('결과:'));
   await f.ask('setMemory', { roomId: room.id, mode: 'off' });
   out = await f.h.intercept([{ role: 'user', content: 'hi' }], { chatId: 'chat1', userId: 'u1' });
   assert.equal(out.length, 1);
@@ -186,6 +196,7 @@ test('본편 프리셋 블록: 고른 것만 대화·정리에, 한국어 자연
   const { room } = await f.ask('open', { chatId: 'chat1', game: 'yut', seats: ['tae', 'ha'], pieces: 1 });
   await f.ask('chat', { roomId: room.id, text: '안녕' });
   const scene = f.calls.filter((q) => q.messages[0].content.startsWith('You play')).at(-1).messages[0].content;
+  assert.match(f.calls.filter(q => q.messages[0].content.startsWith('You play')).at(-1).messages[1].content, /request_type=chat/);
   assert.ok(scene.includes('## 말투\n태오, 하윤는 신우에게 호칭을 지킨다.'), scene.slice(-400));
   assert.ok(!scene.includes('원문 근거만') && !scene.includes('{{') && scene.includes('核心规则'));
   await f.ask('close', { roomId: room.id, minutes: 10 });
@@ -193,4 +204,302 @@ test('본편 프리셋 블록: 고른 것만 대화·정리에, 한국어 자연
   assert.ok(close[0].content.includes('MEMORY WRITING GUIDE') && close[0].content.includes('원문 근거만') && close[0].content.includes('核心规则'));
   assert.ok(!close[0].content.includes('호칭을 지킨다'));
   assert.ok(close[1].content.includes('[이름] 신우, 태오, 하윤'));
+});
+
+// 재현용 판은 가짜 저장소에만 넣는다. 방을 열 때의 선공 난수와 무관하다.
+function fixture() {
+  const f = fakeHost();
+  start(f.api, { delay: 0 });
+  const seats = [{ id: 'me', me: true, name: '신우' }, { id: 's1', characterId: 'tae', name: '태오' }];
+  const state = newYut(seats, 2);
+  const room = cleanRoom({ id: 'case1', originChatId: 'chat1', game: 'yut', seats, state });
+  f.files.set('u1|rooms/case1.json', room);
+  return { ...f, state, room, args: { roomId: room.id } };
+}
+
+test('버린 대사 40개는 다음 저장에도 유지', () => {
+  const dropped = Array.from({ length: 41 }, (_, ts) => ({ ts, seat: 's1', say: '오류', act: '' }));
+  assert.deepEqual(cleanRoom(cleanRoom({ dropped })).dropped, dropped.slice(1));
+});
+
+test('판의 동률과 종료를 AI에 모순 없이 전달', () => {
+  const { state } = fixture();
+  assert.doesNotMatch(yutBoardText(state, ['신우', '태오']), /2등 태오/);
+  state.players[0].pos.fill('done');
+  state.phase = 'over'; state.winner = 0;
+  const text = yutBoardText(state, ['신우', '태오']);
+  assert.match(text, /신우 승리/);
+  assert.doesNotMatch(text, /지금 차례/);
+});
+
+test('조기 종료에 모델이 승자를 지어내도 결과와 한 줄은 엔진 기준', async () => {
+  const f = fixture();
+  f.api.generate.quiet = async () => ({ content: JSON.stringify({ result: '태오 승리', line: '태오 승리' }) });
+  const { room } = await f.ask('close', f.args);
+  assert.equal(room.memory.result, room.result);
+  assert.match(room.memory.line, /도중에 끝냄/);
+  assert.doesNotMatch(room.memory.line, /태오 승리/);
+});
+
+test('마무리 중 늦게 도착한 잡담은 닫힌 방에 붙지 않는다', async () => {
+  const f = fixture();
+  const started = Promise.withResolvers(), reply = Promise.withResolvers();
+  const gen = f.api.generate.quiet;
+  f.api.generate.quiet = async req => {
+    if (!req.messages[0].content.startsWith('You play')) return gen(req);
+    started.resolve(); return reply.promise;
+  };
+  const chat = f.ask('chat', { ...f.args, text: '안녕' });
+  await started.promise;
+  await f.ask('close', f.args);
+  reply.resolve({ content: JSON.stringify({ proceed: true, beats: [{ who: '태오', say: '늦은 대사' }] }) });
+  const { room } = await chat;
+  assert.equal(room.status, 'closed');
+  assert.ok(!room.log.some(l => l.text === '늦은 대사'));
+});
+
+for (const valid of [true, false]) test('AI의 수와 대사 검증 / 유효한 선택 ' + valid, async () => {
+  const f = fixture(), st = f.state;
+  st.turn = 1; st.phase = 'move'; st.results = [{ n: '개', v: 2 }];
+  st.players[0].pos[0] = 'o3'; st.players[1].pos[0] = 'o2';
+  const expected = valid ? 'o4' : yutAuto(st).to;
+  const calls = [];
+  f.api.generate.quiet = async req => {
+    const prompt = req.messages[1].content;
+    calls.push({ system: req.messages[0].content, prompt, snapshot: structuredClone(f.files.get('u1|rooms/case1.json')) });
+    if (prompt.includes('[결과 반응]')) return { content: JSON.stringify({
+      choice: '0:home', winner: 1, beats: [{ who: '태오', say: '내가 지금 1등!' }],
+    }) };
+    return { content: JSON.stringify({ choice: valid ? '0:o2' : '0:o99', winner: 1, why: '결정',
+      beats: [{ who: '태오', say: '내가 지금 1등!' }, { who: '태오', say: valid ? '이쪽으로 갈까?' : '없는 수를 뒀다' }] }) };
+  };
+  await f.ask('nudge', f.args);
+  const room = await waitIdle(f.ask, f.room.id);
+  assert.equal(room.state.winner, null);
+  const move = room.log.findIndex(l => l.ev?.type === 'move');
+  assert.equal(room.log[move].ev.to, expected);
+  assert.equal(room.log.some(l => l.why === '결정'), valid);
+  assert.ok(!room.log.some(l => l.text === '없는 수를 뒀다'));
+  assert.ok(!room.log.slice(0, move).some(l => l.text === '내가 지금 1등!'));
+  assert.match(calls[0].prompt, /이동 전 선택/);
+  assert.doesNotMatch(calls[0].prompt, /직후:|결과 반응/);
+  assert.equal(calls[0].snapshot.state.players[1].pos[0], 'o2');
+  if (valid) {
+    assert.equal(calls.length, 2);
+    assert.ok(room.log.findIndex(l => l.text === '이쪽으로 갈까?') === move - 1);
+    assert.equal(calls[0].system, calls[1].system);
+    assert.match(calls[0].prompt, /request_type=choice · max_beats=1/);
+    assert.match(calls[1].prompt, /request_type=reaction · max_beats=2/);
+    assert.match(calls[1].prompt, /선두 변경: 신우 → 태오/);
+    assert.match(calls[1].prompt, /1등 태오/);
+    assert.equal(calls[1].snapshot.state.players[1].pos[0], 'o4');
+    assert.equal(calls[1].snapshot.log.at(-1).ev.type, 'move');
+    assert.ok(room.log.findIndex(l => l.text === '내가 지금 1등!') > move);
+  }
+});
+
+test('남겨 둔 결과로 다시 선택할 때도 갱신된 판을 전송한다', async () => {
+  const f = fixture(), st = f.state;
+  st.turn = 1; st.phase = 'move'; st.results = [{ n: '윷', v: 4 }, { n: '개', v: 2 }];
+  st.players[1].pos[0] = 'o2';
+  await f.ask('saveSettings', { settings: { talk: 'less' } });
+  const prompts = [];
+  f.api.generate.quiet = async req => {
+    const u = req.messages[1].content;
+    prompts.push(u);
+    return { content: JSON.stringify({ choice: prompts.length === 1 ? '0:o2' : '0:o6', beats: [] }) };
+  };
+  await f.ask('nudge', f.args);
+  const room = await waitIdle(f.ask, f.room.id);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[0], /0:o2 = /);
+  assert.match(prompts[1], /0:o6 = /);
+  assert.doesNotMatch(prompts[1], /0:o2 = /);
+  assert.deepEqual(room.state.players[1].pos, ['o8', 'home']);
+});
+
+test('잡기 반응을 생성할 때 추가 던지기는 아직 하지 않았다', async t => {
+  let i = 0;
+  t.mock.method(globalThis.crypto, 'getRandomValues', arr => { arr.fill(i++ % 4 === 1 ? 0 : 0xffffffff); return arr; });
+  const f = fixture(), st = f.state;
+  st.turn = 1; st.phase = 'move'; st.results = [{ n: '개', v: 2 }];
+  st.players[0].pos[0] = 'o2';
+  const pending = Promise.withResolvers();
+  const observed = Promise.withResolvers();
+  f.api.generate.quiet = async req => {
+    observed.resolve(req.messages[1].content);
+    return pending.promise;
+  };
+  await f.ask('nudge', f.args);
+  const prompt = await observed.promise;
+  const saved = (await f.ask('room', f.args)).room;
+  assert.match(prompt, /잡힌 사람: 신우/);
+  assert.match(prompt, /request_type=reaction/);
+  assert.equal(saved.state.phase, 'throw');
+  assert.deepEqual(saved.state.players[0].pos, ['home', 'home']);
+  assert.equal(saved.log.at(-1).ev.type, 'capture');
+  assert.ok(saved.running);
+  pending.resolve({ content: '{}' });
+  await waitIdle(f.ask, f.room.id);
+});
+
+test('동일한 던지기 요청을 두 번 처리하지 않음', async () => {
+  const f = fixture();
+  const args = { ...f.args, revision: 0 };
+  // 윷 뒤에 같은 버튼이 또 눌려도 새 던지기로 간주하지 않는다.
+  f.state.results = [{ n: '윷', v: 4, g: 0 }];
+  f.state.revision = 1;
+  await assert.rejects(f.ask('throw', args), /판이 바뀌/);
+  assert.equal(f.state.results.length, 1);
+});
+
+test('동시 마무리 요청은 기억 생성과 본편 흔적을 한 번만 처리', async () => {
+  const f = fixture();
+  await Promise.all([f.ask('close', f.args), f.ask('close', f.args)]);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.messages.chat1.filter(m => m.role === 'system').length, 1);
+  assert.ok(f.messages.chat1.at(-1).extra.hidden);
+});
+
+test('예전 방은 판 번호 0으로 재개하고 같은 ID의 오래된 이동을 거절', async () => {
+  const f = fixture();
+  delete f.state.revision;
+  f.state.phase = 'move';
+  f.state.results = [{ n: '윷', v: 4 }, { n: '개', v: 2 }];
+  const args = { ...f.args, revision: 0, optId: '0:home' };
+  const { room } = await f.ask('move', args);
+  assert.equal(room.state.revision, 1);
+  assert.ok(room.options.some(o => o.id === args.optId));
+  await assert.rejects(f.ask('move', args), /판이 바뀌/);
+  assert.deepEqual((await f.ask('room', f.args)).room.state, room.state);
+});
+
+test('말 양 끔: 2~4인 방 생성부터 승리와 마무리까지 모델 없이 진행', async () => {
+  for (const n of [2, 3, 4]) {
+    const f = fakeHost();
+    const readChat = f.api.chats.get, readCard = f.api.characters.get;
+    f.api.chats.get = async id => ({ ...await readChat(id), metadata: { character_ids: ['tae', 'ha', 'third'] } });
+    f.api.characters.get = async id => id === 'third' ? { id, name: '세진' } : readCard(id);
+    start(f.api, { delay: 0 });
+    await f.ask('saveSettings', { settings: { talk: 'off', autoRun: 'toMe' } });
+    const opened = await f.ask('open', { chatId: 'chat1', seats: ['tae', 'ha', 'third'].slice(0, n - 1), pieces: 1 });
+    const roomId = opened.room.id;
+    let r = await waitIdle(f.ask, roomId);
+    assert.equal(r.seats.length, n);
+    for (let i = 0; r.state.phase !== 'over' && i < 300; i++) {
+      assert.ok(r.myTurn);
+      const args = { roomId, revision: r.state.revision };
+      if (r.state.phase === 'throw') await f.ask('throw', args);
+      else await f.ask('move', { ...args, optId: r.options[0].id });
+      r = await waitIdle(f.ask, roomId);
+    }
+    assert.equal(r.state.phase, 'over');
+    const { room } = await f.ask('close', { roomId });
+    assert.equal(room.memory.result, room.result);
+    assert.equal(f.calls.length, 0);
+  }
+});
+
+test('AI가 이긴 판은 승리 기록을 저장한 뒤에만 반응하고 다음 차례로 넘어가지 않는다', async () => {
+  const f = fixture(), st = f.state;
+  st.turn = 1; st.phase = 'move'; st.results = [{ n: '도', v: 1 }];
+  st.players[1].pos = ['done', 'o19'];
+  const requests = [];
+  f.api.generate.quiet = async req => {
+    requests.push({ prompt: req.messages[1].content, saved: structuredClone(f.files.get('u1|rooms/case1.json')) });
+    return { content: JSON.stringify({ proceed: true, choice: '0:home', beats: [{ who: '태오', say: '해냈다!' }] }) };
+  };
+  await f.ask('nudge', f.args);
+  const r = await waitIdle(f.ask, f.room.id);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].saved.log.at(-1).kind, 'win');
+  assert.equal(requests[0].prompt.split('[지도 —').length, 2);
+  assert.match(requests[0].prompt, /판 종료 — 태오 승리/);
+  assert.equal(r.state.winner, 1);
+  assert.deepEqual(r.log.map(l => l.kind), ['game', 'win', 'say']);
+});
+
+function partyHost() {
+  const f = fakeHost();
+  const readChat = f.api.chats.get, readCard = f.api.characters.get;
+  f.api.chats.get = async id => ({ ...await readChat(id), metadata: { character_ids: ['tae', 'ha', 'third'] } });
+  f.api.characters.get = async id => id === 'third' ? { id, name: '세진' } : readCard(id);
+  start(f.api, { delay: 0 });
+  return f;
+}
+
+test('진영별 방 생성과 재개, 승리, 내기, 종료 흔적, 본편 기억 세 모드', async () => {
+  for (const [mode, groups, kind] of [
+    ['team',['A','B','A','B'],'together'], ['mixed',['A','solo','A'],'each'],
+    ['mixed',['A','A','solo','solo'],'right'], ['mixed',['solo','A','A','A'],'each'],
+    ['solo',['solo','solo'],'together'],
+  ]) {
+    const f = partyHost();
+    await f.ask('saveSettings', { settings: { talk: 'off', autoRun: 'toMe' } });
+    const opened = await f.ask('open', { chatId:'chat1', mode, groups, pieces: 1, seats: ['tae','ha','third'].slice(0,groups.length-1), stake: { kind, text: '저녁 메뉴 선택' } });
+    const roomId = opened.room.id;
+    let r = await waitIdle(f.ask, roomId);
+    assert.equal(r.state.players.length, groups.filter(g => g === 'solo').length + new Set(groups.filter(g => g !== 'solo')).size);
+    for (let i=0; i<400 && r.state.phase !== 'over'; i++) {
+      assert.equal(actorId(r.state),'me');
+      if (r.state.phase === 'throw') await f.ask('throw',{ roomId });
+      else await f.ask('move',{ roomId, optId:r.options[0].id });
+      r = await waitIdle(f.ask, roomId);
+    }
+    assert.equal(r.state.phase,'over');
+    const winners = sideMembers(r.state.players[r.state.winner]);
+    const names = winners.map(id => r.seats.find(s => s.id === id).name).join('·');
+    const losing = r.seats.filter(s => !winners.includes(s.id)).map(s=>s.name).join('·');
+    const { room } = await f.ask('close',{ roomId });
+    assert.ok(room.result.includes(names));
+    const promise = kind === 'right' ? '우승자 권리(미사용) · '+names : losing+' → '+names+' · '+(kind === 'each'?'각자 한 번':'함께 한 번');
+    assert.ok(room.memory.result.includes(promise),room.memory.result);
+    assert.ok(room.memory.line.includes(promise));
+    assert.ok(f.messages.chat1.at(-1).content.includes(names));
+    assert.doesNotMatch(f.messages.chat1.at(-1).content,/저녁 메뉴 선택/);
+    for (const memory of ['summary','line','off']) {
+      await f.ask('setMemory',{roomId,mode:memory});
+      const m = await f.h.intercept([{role:'user',content:'hi'}],{chatId:'chat1',userId:'u1'});
+      assert.equal(m.at(-1).content.split('저녁 메뉴 선택').length-1,memory==='off'?0:1);
+    }
+    assert.equal(f.calls.length,0);
+  }
+});
+
+test('잘못된 편성·내기는 저장하지 않고 중도 마무리는 내기 무효', async () => {
+  const f=partyHost();
+  const args={chatId:'chat1', seats:['tae','ha'], mode:'mixed', groups:['A','A','solo']};
+  await assert.rejects(f.ask('open',{...args,mode:'team'}));
+  await assert.rejects(f.ask('open',{...args,stake:{kind:'each',text:' '}}));
+  await assert.rejects(f.ask('open',{...args,stake:{kind:'right',text:'</together>'}}));
+  assert.equal(f.files.size,0);
+  const {room}=await f.ask('open',{...args,stake:{kind:'each',text:'야식'}});
+  const ended=await f.ask('close',{roomId:room.id});
+  assert.match(ended.room.memory.line,/내기 무효/);
+  assert.doesNotMatch(ended.room.memory.result,/남은 약속/);
+});
+
+test('같은 팀 AI의 차례에는 사용자 조작 불가, 실제 조작자·공동 승자 분리', async () => {
+  const f=partyHost();
+  await f.ask('saveSettings',{settings:{talk:'off',autoRun:'toMe'}});
+  const {room}=await f.ask('open',{chatId:'chat1',seats:['tae','ha'],mode:'mixed',groups:['A','A','solo'],stake:{kind:'each',text:'소원 하나'}});
+  const roomId=room.id;
+  await waitIdle(f.ask,roomId);
+  const saved=f.files.get('u1|rooms/'+roomId+'.json'), st=saved.state;
+  st.round=2; st.turn=st.players.findIndex(p=>p.seat==='teamA');
+  st.players[st.turn].pos=['o19','done','done','done'];
+  st.phase='move';st.results=[{n:'도',v:1}];
+  assert.equal((await f.ask('room',{roomId})).room.myTurn,false);
+  await assert.rejects(f.ask('move',{roomId,optId:'0:o19'}));
+  await f.ask('saveSettings',{settings:{talk:'normal'}});
+  await f.ask('nudge',{roomId});
+  const r=await waitIdle(f.ask,roomId);
+  const win=r.log.find(l=>l.kind==='win');
+  assert.equal(win.seat,'s1');
+  assert.equal(win.ev.side,'teamA');
+  assert.match(win.text,/A팀\(신우·태오\) 승리/);
+  const prompt=f.calls.at(-1).messages[1].content;
+  assert.doesNotMatch(prompt,/팀 없이 각자/);
+  assert.match(prompt,/하윤 → 신우·태오/);
+  assert.match(prompt,/공용/);
 });

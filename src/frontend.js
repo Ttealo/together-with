@@ -1,4 +1,4 @@
-import { YUT_POS, nodeName, fmtLabel, fmtHM, fmtSpan, GAMES, yutPath, GRADE_LABEL, YUT_GUIDE } from './core.js';
+import { STAKES, stakeText, actorId, sideOf, sideMembers, modeName, seatName, formSides, YUT_POS, nodeName, fmtLabel, fmtHM, fmtSpan, GAMES, yutPath, GRADE_LABEL, YUT_GUIDE } from './core.js';
 
 // 투게더 화면. 2026-12-08 Claude.
 // 창: 이세계 편지처럼 앱 화면 전체(mountApp app-overlay, Esc로 닫기). 안 되면 떠 있는 창 → 오른쪽 붙이기(dock).
@@ -191,7 +191,7 @@ export function setup(ctx) {
   // 처음 들어온 방은 지난 기록을 다 보인 채로 시작. 판·말풍선은 「보인 기록」까지의 상태로 그린다.
   function setRoom(room) {
     if (!room) { S.room = null; return; }
-    if (S.shownRoom !== room.id) { S.shownRoom = room.id; S.shown = new Set(room.log.map((l) => l.id)); S.queue = []; stopPlay(); S.turnSeat = room.state ? room.state.players[room.state.turn]?.seat : ''; }
+    if (S.shownRoom !== room.id) { S.shownRoom = room.id; S.shown = new Set(room.log.map((l) => l.id)); S.queue = []; stopPlay(); S.turnSeat = room.state ? actorId(room.state) : ''; }
     for (const l of room.log) if (!S.shown.has(l.id) && !S.queue.includes(l.id) && !S.taken?.has(l.id)) S.queue.push(l.id);
     S.room = room;
     play();
@@ -277,8 +277,8 @@ export function setup(ctx) {
     const st = r.state;
     if (!st || !revealing()) return st;
     const v = visLog(r);
-    for (let i = v.length - 1; i >= 0; i--) if (v[i].snap) return { ...st, phase: 'play', players: st.players.map((p, k) => ({ ...p, pos: v[i].snap.pos[k] || p.pos })), last: v[i].snap.last, results: (v[i].snap.results || []).map((n) => ({ n })), turn: v[i].snap.turn ?? st.turn };
-    return { ...st, phase: 'play', results: [], players: st.players.map((p) => ({ ...p, pos: p.pos.map(() => 'home') })) };
+    for (let i = v.length - 1; i >= 0; i--) if (v[i].snap) return { ...st, phase: 'play', players: st.players.map((p, k) => ({ ...p, pos: v[i].snap.pos[k] || p.pos })), last: v[i].snap.last, results: (v[i].snap.results || []).map((n) => ({ n })), round: v[i].snap.round ?? st.round, turn: v[i].snap.turn ?? st.turn };
+    return { ...st, phase: 'play', round: 1, turn: 0, results: [], players: st.players.map((p) => ({ ...p, pos: p.pos.map(() => 'home') })) };
   };
   const sayText = (l) => (S.typing?.id === l.id ? (l.text || '').slice(0, S.typing.n) : l.text || '');
   let rt = null;
@@ -410,21 +410,88 @@ export function setup(ctx) {
   }
 
   // ── 새 방 ──
+  function formation(f, st, error) {
+    const names = [st.personaName || '나', ...f.seats.map(id => st.candidates.find(c => c.characterId === id)?.name || id)];
+    const count = names.length;
+    const mode = f.mode || 'solo';
+    const buttons = [['solo', '개인전'], ['team', '팀전 · 2 대 2'], ['mixed', '혼합전 · 팀 + 개인']];
+    const choose = value => {
+      f.mode = value;
+      f.groups = names.map((_, i) => i < 2 ? 'A' : value === 'team' ? 'B' : 'solo');
+      render();
+    };
+    const groupNames = mode === 'mixed' ? [['A', 'A팀'], ['solo', '혼자 참가']] : [['A', 'A팀'], ['B', 'B팀']];
+    const ready = mode === 'team' ? count === 4 : count >= 3;
+    return el('div', {}, [
+      el('div', { class: 'tw-h', text: '경기 방식' }),
+      el('div', { class: 'tw-seg', style: 'max-width:100%;flex-wrap:wrap' }, buttons.map(([k, label]) => el('button', {
+        class: mode === k ? 'on' : '', text: label, onclick: () => choose(k),
+      }))),
+      mode === 'solo' ? null : el('div', { class: 'tw-card', style: 'margin-top:10px' }, [
+        el('div', { class: 'm', text: '한 팀은 말을 공유하고 아래 순서로 번갈아 던져요. 혼자 참가하면 각자 한 진영이에요.' }),
+        ...(ready ? names.map((name, i) => el('div', { class: 'tw-row', style: 'justify-content:space-between;margin-top:8px' }, [
+          el('span', { text: name + (i ? '' : ' · 나') }),
+          el('span', { class: 'tw-seg' }, groupNames.map(([k, label]) => el('button', {
+            text: label, class: f.groups[i] === k ? 'on' : '', onclick: () => { f.groups[i] = k; render(); },
+          }))),
+        ])) : []),
+        el('div', { class: 'm', style: 'margin-top:8px', text: error || names.map((n,i) => f.groups[i] === 'A' ? n : '').filter(Boolean).join('·') +
+          '  vs  ' + names.filter((_,i) => f.groups[i] !== 'A').join(mode === 'team' ? '·' : '  vs  ') }),
+      ]),
+    ]);
+  }
+  function wagerForm(f) {
+    const stake = f.stake;
+    const preset = (label, kind, text) => el('button', { class: 'tw-btn', text: label, onclick: () => { f.stake = { kind, text }; render(); } });
+    return el('div', {}, [
+      el('div', { class: 'tw-h', text: '내기 · 선택' }),
+      el('div', { class: 'tw-seg' }, [
+        el('button', { class: !stake ? 'on' : '', text: '없음', onclick: () => { f.stake = null; render(); } }),
+        el('button', { class: stake ? 'on' : '', text: '내기 걸기', onclick: () => { f.stake ||= { kind: 'together', text: '' }; render(); } }),
+      ]),
+      stake ? el('div', { class: 'tw-card', style: 'margin-top:10px' }, [
+        el('div', { class: 'tw-row' }, [
+          preset('야식', 'together', '야식 사 주기'),
+          preset('소원', 'each', '소원 하나 들어주기'),
+          preset('데이트', 'right', '다음 데이트 코스 정하기'),
+        ]),
+        el('div', { class: 'tw-f' }, [
+          el('label', { text: '우승한 사람 또는 팀 전원에게' }),
+          el('select', { onchange: e => { stake.kind = e.target.value; } },
+            Object.entries(STAKES).map(([k,v]) => el('option', { value: k, selected: k === stake.kind, text: v }))),
+          el('input', { value: stake.text, maxLength: 120, placeholder: '직접 적거나 위 예시를 골라 수정하세요', oninput: e => { stake.text = e.target.value; } }),
+        ]),
+        el('div', { class: 'm', text: '승부가 나면 본편에 약속으로 남아요. 도중에 끝내면 무효예요.' }),
+      ]) : null,
+    ]);
+  }
   function newView() {
     const st = S.st, f = S.form;
     const g = GAMES[f.game];
+    let groupError = '';
+    if (f.mode && f.mode !== 'solo') {
+      try { formSides(['me', ...f.seats].map((_, i) => ({ id: String(i) })), f.mode, f.groups); }
+      catch (e) { groupError = e.message; }
+    }
     return el('div', {}, [
       el('div', { class: 'tw-h', text: '게임' }),
       el('div', { class: 'tw-row' }, Object.entries(GAMES).map(([k, x]) => el('button', { class: `tw-btn ${f.game === k ? 'on' : ''}`, disabled: !x.ready, text: `${x.name}${x.ready ? '' : ' (준비 중)'}`, onclick: () => { f.game = k; render(); } }))),
       el('div', { class: 'tw-h', text: `같이 앉을 사람 (나 = ${st.personaName}, ${g.min - 1}~${g.max - 1}명 고르기)` }),
       st.candidates.length ? el('div', { class: 'tw-row' }, st.candidates.map((c) => el('label', { class: 'tw-card', style: 'margin:0;padding:6px 10px;cursor:pointer' }, [
-        el('input', { type: 'checkbox', checked: f.seats.includes(c.characterId), onchange: (e) => { f.seats = e.target.checked ? [...f.seats, c.characterId] : f.seats.filter((x) => x !== c.characterId); render(); } }),
+        el('input', { type: 'checkbox', checked: f.seats.includes(c.characterId), onchange: (e) => { if (e.target.checked && f.seats.length >= g.max - 1) { e.target.checked = false; return; }
+          if (f.mode && f.mode !== 'solo') {
+            if (e.target.checked) f.groups.push(f.groups.filter(g => g === 'A').length < 2 ? 'A' : f.mode === 'team' ? 'B' : 'solo');
+            else f.groups.splice(1 + f.seats.indexOf(c.characterId), 1);
+          }
+          f.seats = e.target.checked ? [...f.seats, c.characterId] : f.seats.filter((x) => x !== c.characterId); render(); } }),
         ` ${c.name}`, c.from === 'story' ? el('span', { class: 'm', text: ' (스토리그룹)' }) : null,
       ]))) : el('div', { class: 'm', text: '이 채팅에 캐릭터가 없어요.' }),
-      f.game === 'yut' ? el('div', { class: 'tw-f', style: 'max-width:240px;margin-top:10px' }, [el('label', { text: '말 수' }), el('select', { onchange: (e) => { f.pieces = Number(e.target.value); } }, [2, 3, 4].map((n) => el('option', { value: n, selected: f.pieces === n, text: `${n}개씩` })))]) : null,
+      formation(f, st, groupError),
+      f.game === 'yut' ? el('div', { class: 'tw-f', style: 'max-width:240px;margin-top:10px' }, [el('label', { text: f.mode && f.mode !== 'solo' ? '진영당 말 수' : '말 수' }), el('select', { onchange: (e) => { f.pieces = Number(e.target.value); } }, [1, 2, 3, 4].map((n) => el('option', { value: n, selected: f.pieces === n, text: `${n}개씩` })))]) : null,
+      wagerForm(f),
       el('div', { class: 'tw-f', style: 'max-width:360px' }, [el('label', { text: '방 이름(비우면 게임 이름)' }), el('input', { value: f.title, oninput: (e) => { f.title = e.target.value; } })]),
       el('div', { class: 'tw-row' }, [
-        el('button', { class: 'tw-btn pri', text: S.busy ? '여는 중…' : '방 열기', disabled: S.busy, onclick: () => act('open', { chatId: S.chatId, game: f.game, seats: f.seats, pieces: f.pieces, title: f.title }, (r) => { S.roomId = r.room.id; S.view = 'room'; refresh(); }) }),
+        el('button', { class: 'tw-btn pri', text: S.busy ? '여는 중…' : '방 열기', disabled: S.busy || !!groupError || f.seats.length < g.min - 1, onclick: () => act('open', { chatId: S.chatId, game: f.game, seats: f.seats, mode: f.mode || 'solo', groups: f.groups || [], stake: f.stake || null, pieces: f.pieces, title: f.title }, (r) => { S.roomId = r.room.id; S.view = 'room'; refresh(); }) }),
         el('button', { class: 'tw-btn', text: '취소', onclick: () => { S.view = 'lobby'; render(); } }),
       ]),
     ]);
@@ -461,6 +528,7 @@ export function setup(ctx) {
         el('div', { class: 'tw-players' }, r.seats.map((s) => playerPill(r, s, vs))),
         boardBox(r, size, vs),
         eventLine(r, vs),
+        r.stake ? el('div', { class: 'm', style: 'max-width:100%;overflow-wrap:anywhere;text-align:center', text: stakeText(revealing() && r.status === 'open' ? { stake: r.stake } : r, r.status === 'closed') }) : null,
         actions(r),
       ]),
       el('div', { class: 'tw-side' }, [
@@ -480,8 +548,8 @@ export function setup(ctx) {
     return null;
   }
   function playerPill(r, s, st) {
-    const pl = st?.players.find((p) => p.seat === s.id);
-    const turn = st && r.status === 'open' && st.phase !== 'over' && st.players[st.turn]?.seat === s.id;
+    const pl = sideOf(st, s.id);
+    const turn = st && r.status === 'open' && st.phase !== 'over' && actorId(st) === s.id;
     const nextL = S.queue.length ? r.log.find((l) => l.id === S.queue[0]) : null;
     const thinking = !revealing() && (r.thinking === s.id || (r.thinking === 'table' && !s.me));
     let call = null;
@@ -494,7 +562,7 @@ export function setup(ctx) {
     return el('div', { class: `tw-pl ${turn ? 'turn' : ''}`, style: `--c:${s.color}` }, [
       avatar(s, 40),
       el('div', { class: 'info' }, [
-        el('div', { class: 'nm' }, [s.name, s.me ? el('span', { class: 'me', text: '나' }) : null, turn ? el('span', { class: 'tag', text: '차례' }) : null]),
+        el('div', { class: 'nm' }, [pl?.members ? `${pl.members.length > 1 ? pl.seat.slice(-1) + '팀' : '개인'} · ${s.name}` : s.name, s.me ? el('span', { class: 'me', text: '나' }) : null, turn ? el('span', { class: 'tag', text: '차례' }) : null]),
         pl ? el('div', { class: 'tw-pcs', title: `대기 ${pl.pos.filter((x) => x === 'home').length} · 판 위 ${pl.pos.filter((x) => x !== 'home' && x !== 'done').length} · 남 ${pl.pos.filter((x) => x === 'done').length}` },
           pl.pos.map((x) => el('span', { class: `tw-pc ${x === 'done' ? 'done' : x === 'home' ? '' : 'on'}` }))) : null,
       ]),
@@ -546,12 +614,14 @@ export function setup(ctx) {
   // 규칙 안내(사람이 읽는 것) + 이 방 설정 + 로어북에서 가져온 규칙(등급)
   function rulesView(r) {
     const st = r.state;
-    const order = st ? st.players.map((p) => r.seats.find((x) => x.id === p.seat)?.name || '').join(' → ') : '';
+    const order = st ? st.players.map(p => seatName(r, p.seat)).join(' → ') : '';
     return el('div', { class: 'tw-log tw-guide' }, [
       el('div', { class: 'tw-card' }, [
         el('div', { class: 't', text: `${GAMES[r.game]?.name || r.game} — 이 방` }),
-        el('div', { class: 'm', text: [st ? `말 ${st.pieces}개씩` : '', '각자전(팀 없음)', order ? `순서 ${order}` : ''].filter(Boolean).join(' · ') }),
+        el('div', { class: 'm', text: [st ? `말 ${st.pieces}개씩` : '', modeName(st), order ? `순서 ${order}` : ''].filter(Boolean).join(' · ') }),
       ]),
+      r.stake ? el('div', { class: 'tw-card', text: stakeText(r, r.status === 'closed') }) : null,
+      st?.mode ? el('div', { class: 'tw-card', text: '같은 색의 말은 팀 공용이에요. 팀원은 한 바퀴마다 교대하고 추가 던지기는 같은 사람이 해요. 먼저 말을 다 낸 진영이 함께 이겨요.' }) : null,
       ...(r.game === 'yut' ? YUT_GUIDE : []).map((g) => el('div', { class: 'tw-card' }, [el('div', { class: 't', text: g.t }), el('ul', {}, g.lines.map((x) => el('li', { text: x })))])),
       el('div', { class: 'tw-h', text: '이 방에 더한 규칙 — 고정(절대 안 바뀜) / 판정(엔진 결과 안에서 해석) / 자유(말로 흥정 가능)' }),
       (r.rules || []).length ? null : el('div', { class: 'm', text: '없음. 로어북 항목 「## 이름 [고정|판정|자유]」을 아래에서 「규칙으로」 불러오면 캐릭터들도 그 규칙을 따라요.' }),
@@ -588,7 +658,7 @@ export function setup(ctx) {
         fx.phase === 'show' ? el('div', { class: 'res' }, [el('b', { text: fx.r }), fx.again ? el('small', { text: '한 번 더!' }) : null]) : el('div', { class: 'res' }, [el('small', { text: `${seatOf(fx.seat)?.name || ''} 던지는 중…` })]),
       ]));
     }
-    if (fx?.kind === 'win') over.push(el('div', { class: 'tw-banner win', text: `🏆 ${seatOf(fx.seat)?.name || ''} 승리!` }));
+    if (fx?.kind === 'win') over.push(el('div', { class: 'tw-banner win', text: `🏆 ${seatName(r, sideOf(st, fx.seat)?.seat || fx.seat)} 승리!` }));
     const pick = r.myTurn && r.state?.phase === 'move' && !gameAhead() && !S.busy ? pickOpts(r) : [];
     return el('div', { class: 'tw-boardbox', style: `width:${size}px;height:${size}px` }, [board(r, size, st, pick), ...over]);
   }
@@ -611,13 +681,13 @@ export function setup(ctx) {
     if (!st) return svg;
     // 말: 이동 연출 중이면 움직이는 말은 출발 칸에서 빼고 지금 칸에 그린다
     for (const p of st.players) {
-      const seat = r.seats.find((s) => s.id === p.seat);
+      const seat = r.seats.find(s => s.id === sideMembers(p)[0]);
       const g = new Map();
-      let skip = fx?.kind === 'move' && fx.seat === p.seat ? fx.count : 0;
+      let skip = fx?.kind === 'move' && sideMembers(p).includes(fx.seat) ? fx.count : 0;
       p.pos.forEach((x) => { if (x === 'home' || x === 'done') return; if (skip && x === fx.from) { skip--; return; } g.set(x, (g.get(x) || 0) + 1); });
       for (const [n, k] of g) {
         const [x, y] = YUT_POS[n];
-        svg.append(sv('circle', { cx: x, cy: y, r: 3.3, fill: seat?.color || '#555', stroke: '#fff', 'stroke-width': 0.7 }, [sv('title', { text: `${seat?.name} ${k}개 — ${nodeName(n)}` })]));
+        svg.append(sv('circle', { cx: x, cy: y, r: 3.3, fill: seat?.color || '#555', stroke: '#fff', 'stroke-width': 0.7 }, [sv('title', { text: `${seatName(r, p.seat)} ${k}개 — ${nodeName(n)}` })]));
         if (k > 1) svg.append(sv('text', { x, y: y + 1.3, 'text-anchor': 'middle', 'font-size': 3.6, 'font-weight': 700, fill: '#fff', text: String(k) }));
       }
     }
@@ -648,7 +718,7 @@ export function setup(ctx) {
         sv('text', { x, y: y - 6.3, 'text-anchor': 'middle', 'font-size': 3.4, 'font-weight': 800, fill: '#1d4ed8', 'pointer-events': 'none', text: `${to === 'END' ? '남!' : os[0].from === 'home' ? `새 말 ${STEP_TXT[os[0].r]}` : STEP_TXT[os[0].r]}${os.some((o) => o.capture?.length) ? ' · 잡기!' : ''}` }),
         sv('title', { text: os.map((o) => o.label).join('\n') }),
       ]);
-      hit.addEventListener('click', () => { if (os.length === 1) { S.pickR = null; act('move', { roomId: r.id, optId: os[0].id }); } else { S.pickTo = to; render(); } });
+      hit.addEventListener('click', () => { if (os.length === 1) { S.pickR = null; act('move', { roomId: r.id, revision: st.revision ?? 0, optId: os[0].id }); } else { S.pickTo = to; render(); } });
       svg.append(hit);
     }
     return svg;
@@ -657,12 +727,12 @@ export function setup(ctx) {
     const st = r.state;
     const box = el('div', { class: 'tw-act' });
     if (r.status === 'open' && st) {
-      const cur = r.seats.find((s) => s.id === st.players[st.turn]?.seat);
+      const cur = r.seats.find((s) => s.id === actorId(st));
       const busyAI = r.running || !!r.thinking;
       const mineNow = r.myTurn && (st.phase === 'throw' || st.phase === 'move');
       if (revealing() && (gameAhead() || !mineNow)) box.append(el('button', { class: 'tw-btn', text: '⏩ 빨리 보기', onclick: skipAll }));
-      else if (st.phase === 'over') box.append(el('div', { class: 'tw-res', text: '판이 끝났어요 — 「마무리」로 방을 닫으면 기억이 남아요.' }));
-      else if (r.myTurn && st.phase === 'throw') box.append(el('button', { class: 'tw-btn pri tw-next', text: S.busy ? '…' : '🎲 윷 던지기', disabled: S.busy, onclick: () => act('throw', { roomId: r.id }) }));
+      else if (st.phase === 'over') box.append(el('div', { class: 'tw-res', text: `${seatName(r, st.players[st.winner].seat)} 승리! 「마무리」로 기억을 남겨요.` }));
+      else if (r.myTurn && st.phase === 'throw') box.append(el('button', { class: 'tw-btn pri tw-next', text: S.busy ? '…' : '🎲 윷 던지기', disabled: S.busy, onclick: () => act('throw', { roomId: r.id, revision: st.revision ?? 0 }) }));
       else if (r.myTurn && st.phase === 'move') {
         const cur = pickR(r);
         const list = pickOpts(r).filter((o) => !S.pickTo || o.to === S.pickTo);
@@ -670,11 +740,11 @@ export function setup(ctx) {
         box.append(
           el('div', { class: 'tw-rpick' }, [el('span', { class: 'm', text: rs.length > 1 ? '어느 결과부터 쓸까요?' : '쓸 결과' }), ...rs.map((x) => el('button', { class: `tw-btn ${x === cur ? 'on' : ''}`, text: `${x} · ${STEP_TXT[x] || ''}`, disabled: S.busy, onclick: () => { S.pickR = x; S.pickTo = null; render(); } }))]),
           el('div', { class: 'm', style: 'text-align:center', text: `「${cur}」은 정확히 ${STEP_TXT[cur]}. 파란 점선 = 말이 가는 길, 파란 칸을 누르거나 아래에서 어느 말을 옮길지 고르세요.` }),
-          el('div', { class: 'tw-opts' }, list.map((o) => el('button', { class: 'tw-btn', text: o.label, disabled: S.busy, onclick: () => { S.pickTo = null; S.pickR = null; act('move', { roomId: r.id, optId: o.id }); } }))));
+          el('div', { class: 'tw-opts' }, list.map((o) => el('button', { class: 'tw-btn', text: o.label, disabled: S.busy, onclick: () => { S.pickTo = null; S.pickR = null; act('move', { roomId: r.id, revision: st.revision ?? 0, optId: o.id }); } }))));
       } else if (busyAI) box.append(el('div', { class: 'tw-wait' }, [dots(), r.thinking === 'table' ? ' 다들 반응하는 중' : r.thinking ? ` ${r.seats.find((s) => s.id === r.thinking)?.name || ''}이(가) 고민 중` : ` ${cur?.name || ''} 차례`]));
       else box.append(el('button', { class: 'tw-btn pri tw-next', text: `다음 ▶ ${cur?.name || ''} 차례`, disabled: S.busy, onclick: () => act('nudge', { roomId: r.id }) }));
       if (S.closing != null) box.append(el('div', { class: 'tw-card', style: 'margin:0' }, [
-        el('div', { class: 'm', text: '방을 닫으면 기억 묶음을 만들어 본편에 넘겨요(모델 1회). 이 놀이에 흐른 이야기 시간:' }),
+        el('div', { class: 'm', text: '방을 닫으면 기억 묶음을 만들어 본편에 넘겨요(말 양 끔이면 모델 호출 없음). 이 놀이에 흐른 이야기 시간:' }),
         el('div', { class: 'tw-in', style: 'margin-top:6px' }, [
           el('input', { 'data-k': 'mins', type: 'number', min: 0, value: S.closing, oninput: (e) => { S.closing = e.target.value; } }), el('span', { class: 'tw-res', text: '분' }),
           el('button', { class: 'tw-btn pri', text: S.busy ? '정리 중…' : '마무리', disabled: S.busy, onclick: () => { const m = Number(S.closing); S.closing = null; act('close', { roomId: r.id, minutes: Number.isFinite(m) ? m : null }, () => { S.tab = 'memory'; refresh(); }); } }),
