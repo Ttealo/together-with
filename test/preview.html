@@ -28,7 +28,15 @@ const api = {
     delete: async (p, u) => { files.delete(`${u}|${p}`); },
   },
   chats: { get: async (id) => chats[id] || null },
-  chat: { getMessages: async (id) => structuredClone(messages[id] || []) },
+  chat: {
+    getMessages: async (id) => structuredClone(messages[id] || []),
+    appendMessage: async (id,m) => {
+      const msg={...m,id:'local-'+messages[id].length,extra:{}};
+      messages[id].push(msg);
+      return {id:msg.id};
+    },
+    setMessageHidden: async (id,mid,hidden) => { messages[id].find(m=>m.id===mid).extra.hidden=hidden; },
+  },
   characters: { get: async (id) => ({ tae: { id: 'tae', name: '태오', description: 'GM' }, ha: { id: 'ha', name: '하윤' }, jin: { id: 'jin', name: '세진' } })[id] || null },
   personas: { get: async () => null, getActive: async () => ({ id: 'p1', name: '신우' }) },
   connections: { list: async () => [{ id: 'c1', name: '[SNS·휴대폰·구독] DeepSeek V4.1 Flash' }] },

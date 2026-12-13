@@ -165,6 +165,16 @@ width:100%;height:100%;display:flex;flex-direction:column;background:var(--tw-bg
 .tw-pawns img{border-radius:50%!important;object-fit:cover!important}
 .tw-center{grid-area:2/2/9/9;display:flex;padding:2cqw;overflow:auto;border-radius:2cqw;color:#462814;background:linear-gradient(#b7edff,#fff5d4 33%,#b3eba7);font-size:clamp(12px,2.7cqw,18px);word-break:keep-all}
 .tw-center>div{background:#fff9eaf5;border:2px solid #84543b;border-radius:4cqw;padding:2cqw;margin:auto;width:100%;display:grid;gap:1.3cqw;box-shadow:0 5px 0 #7e572444}
+.tw-center.final{background:radial-gradient(ellipse at center,#fff8da 20%,transparent 75%),repeating-conic-gradient(#ffeaaa 0deg 12deg,#ffdb85 12deg 24deg)}
+.tw-center.final>div{background:#fffbed;border-color:#994e24;box-shadow:0 5px #ac682c66,inset 0 0 0 4px #ffedb6;gap:1.1cqw;padding:2.4cqw}
+.tw-podium{display:flex;align-items:center;justify-content:center;gap:2cqw;line-height:1.2;font-weight:900;color:#853713;font-size:clamp(18px,5cqw,34px);overflow-wrap:anywhere}
+.tw-podium img{border:3px solid #ecaa2c;border-radius:50%!important;height:10cqw;background:#fff2af}
+.tw-score{display:grid;grid-template-columns:4em 1fr repeat(3,1fr);align-items:center;padding:.65cqw .6cqw;font-size:clamp(11px,2.5cqw,17px);line-height:1.35;font-variant-numeric:tabular-nums}
+.tw-score span{overflow-wrap:anywhere}
+.tw-score.gold{background:#ffe292;border-radius:1.5cqw;color:#712b08;font-weight:900}
+.tw-score.head{color:#855326;font-weight:700;border-bottom:1px solid #e9ceb0}
+.tw-center button.tw-finish{background:#166647;color:white;border:2px solid #11452f;box-shadow:0 3px #103d29;font-size:clamp(16px,3.6cqw,24px);padding:1.2cqw 0;min-height:40px;width:85%;margin:1cqw auto}
+.tw-end-time input{width:6em;font:inherit;color:#442810;background:white;border:1px solid #a67a42;border-radius:8px;text-align:center;padding:6px}
 .tw-center.night{background:linear-gradient(#453574,#c69cff)}
 .tw-land-row,.tw-item{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:center}
 .tw-center .tw-land-row>div{flex:1;min-width:70px}
@@ -604,6 +614,8 @@ export function setup(ctx) {
       : el('div', { class: 'tw-body' }, [el('div', { class: 'tw-wrap' }, [err, S.view === 'new' ? newView() : lobbyView()])]));
     if (key) { const n = root.querySelector(`[data-k="${key}"]`); if (n) { n.focus(); try { n.setSelectionRange(caret[0], caret[1]); } catch {} } }
   }
+  function beginFinish(room) { S.closing = String(Math.max(10, (room.state?.turns || 0) * (S.st?.settings?.minutesPerTurn ?? 1))); render(); }
+  function finishRoom(r) { const m = Number(S.closing); S.closing = null; act('close', { roomId: r.id, minutes: Number.isFinite(m) ? m : null }, () => { S.tab = 'memory'; refresh(); }); }
   function bar() {
     const room = S.view === 'room' ? S.room : null;
     const sub = room ? [room.story?.place, room.story?.startAt != null ? fmtLabel(room.story.startAt) : '', room.status === 'closed' ? '닫힌 방' : ''].filter(Boolean).join(' · ') : S.view === 'new' ? '새 방' : S.st?.chatName ? `${S.st.chatName}` : '캐릭터들과 같이 노는 방';
@@ -614,7 +626,7 @@ export function setup(ctx) {
       el('div', { class: 'ttl' }, [el('b', { text: room ? room.title : '투게더' }), sub ? el('small', { text: sub }) : null]),
       el('span', { class: 'sp' }),
       room ? el('button', { class: `tw-btn ${S.tab === 'rules' ? 'on' : ''}`, text: '📖 규칙', title: '이 게임의 규칙 안내', onclick: () => { S.tab = 'rules'; render(); } }) : null,
-      room && room.status === 'open' ? el('button', { class: 'tw-btn', text: '마무리', disabled: !!S.dice, title: '방을 닫고 기억을 남겨요', onclick: () => { S.closing = String(Math.max(10, (room.state?.turns || 0) * (S.st?.settings?.minutesPerTurn ?? 1))); render(); } }) : null,
+      room && room.status === 'open' && !(room.game==='estate'&&viewState(room).phase==='over') ? el('button', { class: 'tw-btn', text: '마무리', disabled: !!S.dice, title: '방을 닫고 기억을 남겨요', onclick: () => beginFinish(room) }) : null,
       el('button', { class: 'tw-x', text: '✕', title: '닫기 (Esc) — 방은 그대로', 'aria-label': '닫기', onclick: () => toggle(false) }),
     ]);
   }
@@ -979,6 +991,33 @@ export function setup(ctx) {
       !['ready','over'].includes(r.state.phase) && !diceStage(r) && !r.aiIssue &&
       !r.running && !r.thinking && !revealing() && S.closing==null;
   }
+  function estateFinal(r){
+    const s=r.state;
+    const rows=s.players.map(p=>({...p,total:estateTotal(s,p)})).sort((a,b)=>Number(a.out)-Number(b.out)||b.total-a.total);
+    const row=(labels,cls='')=>el('div',{class:'tw-score '+cls},labels.map((text,i)=>el(i===4?'b':'span',{text})));
+    const hero=r.seats.findIndex(q=>q.id===s.winners[0]);
+    const closing=S.closing!=null&&r.status==='open';
+    const main=[
+      el('strong',{text:'🏆 '+s.round+'라운드 · 최종 결과',style:'color:#94501a'}),
+      el('div',{class:'tw-podium'},[s.winners.length===1&&hero>=0?estatePic(40+hero,seatName(r,s.winners[0])):null,outcomeLabel(r)])
+    ];
+    if(closing)return [...main,
+      el('div',{text:'방을 닫고 본편에 남길 기억을 정리해요.'}),
+      el('label',{class:'tw-end-time'},['이야기 시간 ',el('input',{'data-k':'mins',type:'number',min:0,max:10000,value:S.closing,oninput:e=>{S.closing=e.target.value;}}),' 분']),
+      el('button',{class:'tw-finish',text:'마무리하고 기억 남기기',disabled:S.busy,onclick:()=>finishRoom(r)}),
+      el('button',{text:'취소',onclick:()=>{S.closing=null;render();}})];
+    main.push(el('div',{},[
+      row(['순위','이름','현금','부동산','총자산'],'head'),
+      ...rows.map(p=>{
+        const rank=1+rows.filter(q=>!q.out&&q.total>p.total).length;
+        const tied=rows.some(q=>!q.out&&q.seat!==p.seat&&q.total===p.total);
+        return row([p.out?'파산':(tied?'공동 ':'')+rank+'위',seatName(r,p.seat),p.cash+'만',(p.total-p.cash)+'만',p.total+'만'],s.winners.includes(p.seat)?'gold':'');
+      })
+    ]));
+    main.push(r.status==='open'?el('button',{class:'tw-finish',text:S.busy?'정리 중…':'마무리',disabled:S.busy||S.talking,onclick:()=>beginFinish(r)}):
+      el('button',{class:'tw-finish',text:'기억 보기',onclick:()=>{S.tab='memory';render();}}));
+    return main;
+  }
   function estateView(r,size){
     const fx=S.fx?.kind==='estate'?S.fx:null;
     const s=r.state, p=s.players[s.turn], here=s.tiles[p.pos], me=s.players.find(q=>q.seat==='me');
@@ -1004,7 +1043,10 @@ export function setup(ctx) {
     const name=seatName(r,fx?.seat??decision?.seat??actorId(s));
     const title=S.fx?.kind==='settle' && s.phase==='roll'?'이번 차례 결과':fx?s.round+' / 20라운드 · '+name:s.phase==='over'?outcomeLabel(r):s.phase==='ready'?'땅따먹기':s.round+' / 20라운드 · '+name+(s.phase==='defend'?' 방어 선택':' 차례');
     const body=[txt(title,'font-size:1.15em;font-weight:900')];
-    if(S.fx?.kind==='scene'){
+    const final=s.phase==='over'&&!fx&&!decision&&S.fx?.kind!=='scene';
+    if(final){
+      body.splice(0,1,...estateFinal(r));
+    }else if(S.fx?.kind==='scene'){
       body.splice(0,1,sceneBody(r,S.fx));
     }else if(decision){
       body.push(decisionBody(r,decision));
@@ -1074,14 +1116,14 @@ export function setup(ctx) {
     const hand=el('div',{class:'tw-land-row'},[txt('내 카드'),...me.hand.map(i=>el('span',{class:'tw-item'},[
       estatePic(36+i,ITEMS[i],'height:34px'),ITEMS[i]])),me.hand.length?null:'없음']);
     const board=el('div',{class:'tw-estate',style:'width:'+size+'px'},[
-      el('div',{class:'tw-grid'},[...track,el('div',{class:'tw-center'+(s.phase==='tarot'||decision?.phase==='tarot'?' night':'')},[el('div',{class:!fx&&S.curGame?'tw-fresh':''},body)])]),
-      focus,hand,...s.players.filter(q=>q.omen!=null&&!q.out).map(q=>txt('🔮 '+seatName(r,q.seat)+' · '+TAROT[q.omen][0]+' — '+TAROT[q.omen][2])),
-      s.up!=null?txt('시세 · '+s.labels[s.up]+' +20% / '+s.labels[s.down]+' −20%'):null
+      el('div',{class:'tw-grid'},[...track,el('div',{class:'tw-center'+(final?' final':'')+(s.phase==='tarot'||decision?.phase==='tarot'?' night':'')},[el('div',{class:!fx&&S.curGame?'tw-fresh':''},body)])]),
+      focus,final?null:hand,...s.players.filter(q=>!final&&q.omen!=null&&!q.out).map(q=>txt('🔮 '+seatName(r,q.seat)+' · '+TAROT[q.omen][0]+' — '+TAROT[q.omen][2])),
+      !final&&s.up!=null?txt('시세 · '+s.labels[s.up]+' +20% / '+s.labels[s.down]+' −20%'):null
     ]);
     if(fx?.walking)paintEstateStep(board,fx,s.tiles);
     return board;
   }
-  const outcomeLabel=r=>r.state.winners.map(id=>seatName(r,id)).join(' · ')+' 승리!';
+  const outcomeLabel=r=>r.state.winners.map(id=>seatName(r,id)).join(' · ')+(r.state.winners.length>1?' 공동 승리!':' 승리!');
   function roomView() {
     const r = S.room;
     if (!r) return el('div', { style: 'padding:16px', class: 'm', text: '불러오는 중…' });
@@ -1350,7 +1392,7 @@ export function setup(ctx) {
       }
       if (st.phase === 'ready') readyActions(r, box, S.busy || busyAI || revealing());
       else if (revealing() && (gameAhead() || !mineNow)) box.append(el('button', { class: 'tw-btn', text: '⏩ 빨리 보기', onclick: skipAll }));
-      else if (r.game==='estate' && st.phase==='over')box.append(el('div',{class:'tw-res',text:outcomeLabel(r)+' 「마무리」로 기억을 남겨요.'}));
+      else if (r.game==='estate' && st.phase==='over'){ /* 최종 순위와 마무리는 판 중앙에 표시 */ }
       else if (r.game==='estate' && r.myTurn){
         if(diceStage(r))box.append(el('button',{class:'tw-btn pri',text:'🎲 첫 주사위 굴리기',disabled:S.busy,onclick:()=>act('estate',{roomId:r.id,revision:st.revision,optId:'roll'})}));
       }
@@ -1367,11 +1409,11 @@ export function setup(ctx) {
       } else if (centralNext(r)) { /* 판 중앙에 진행 버튼 표시 */ }
       else if (busyAI) box.append(el('div', { class: 'tw-wait' }, [dots(), r.thinking === 'table' ? ' 다들 반응하는 중' : r.thinking ? ` ${r.seats.find((s) => s.id === r.thinking)?.name || ''}이(가) 고민 중` : ` ${cur?.name || ''} 차례`]));
       else box.append(el('button', { class: 'tw-btn pri tw-next', text: r.aiIssue?.kind === 'choice' && S.st?.settings?.talk!=='off' ? '↻ 선택 재시도' : r.aiIssue ? '응답 건너뛰고 다음 차례' : `다음 ▶ ${cur?.name || ''} 차례`, disabled: S.busy, onclick: () => r.aiIssue?.kind === 'choice' && S.st?.settings?.talk!=='off' ? act('retryAI', {roomId:r.id,issueId:r.aiIssue.id}) : act('nudge', { roomId: r.id }) }));
-      if (S.closing != null) box.append(el('div', { class: 'tw-card', style: 'margin:0' }, [
+      if (S.closing != null && !(r.game==='estate' && viewState(r).phase==='over')) box.append(el('div', { class: 'tw-card', style: 'margin:0' }, [
         el('div', { class: 'm', text: '방을 닫으면 기억 묶음을 만들어 본편에 넘겨요(말 양 끔이면 모델 호출 없음). 이 놀이에 흐른 이야기 시간:' }),
         el('div', { class: 'tw-in', style: 'margin-top:6px' }, [
           el('input', { 'data-k': 'mins', type: 'number', min: 0, value: S.closing, oninput: (e) => { S.closing = e.target.value; } }), el('span', { class: 'tw-res', text: '분' }),
-          el('button', { class: 'tw-btn pri', text: S.busy ? '정리 중…' : '마무리', disabled: S.busy, onclick: () => { const m = Number(S.closing); S.closing = null; act('close', { roomId: r.id, minutes: Number.isFinite(m) ? m : null }, () => { S.tab = 'memory'; refresh(); }); } }),
+          el('button', { class: 'tw-btn pri', text: S.busy ? '정리 중…' : '마무리', disabled: S.busy, onclick: () => finishRoom(r) }),
           el('button', { class: 'tw-btn', text: '취소', onclick: () => { S.closing = null; render(); } }),
         ]),
       ]));
